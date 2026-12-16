@@ -1,0 +1,64 @@
+{
+  "name": "garageforge-desktop",
+  "version": "1.0.1",
+  "description": "GarageForge for Windows by A.R.J.",
+  "author": "A.R.J",
+  "homepage": "https://github.com/ARJ-CODEX/garageforge",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ARJ-CODEX/garageforge.git"
+  },
+  "license": "UNLICENSED",
+  "private": true,
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win nsis portable",
+    "dist:installer": "electron-builder --win nsis",
+    "dist:portable": "electron-builder --win portable"
+  },
+  "devDependencies": {
+    "electron": "^33.0.0",
+    "electron-builder": "^25.0.0"
+  },
+  "build": {
+    "appId": "com.arj.garageforge",
+    "productName": "GarageForge",
+    "copyright": "Copyright (c) A.R.J. All rights reserved.",
+    "files": [
+      "main.js",
+      "preload.js",
+      "../index.html",
+      "../style.css",
+      "../core.js",
+      "../guide.js",
+      "../app.js",
+      "../manifest.webmanifest",
+      "../icon.svg",
+      "../icon-192.png",
+      "../icon-512.png",
+      "../icon-maskable-512.png",
+      "../apple-touch-icon.png",
+      "../favicon.ico"
+    ],
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ],
+      "icon": "../favicon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "GarageForge",
+      "artifactName": "GarageForge-Setup-${version}.exe"
+    },
+    "portable": {
+      "artifactName": "GarageForge-Portable-${version}.exe"
+    }
+  }
+}

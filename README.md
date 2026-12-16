@@ -1,0 +1,77 @@
+# GarageForge
+
+Vehicle, fuel, service, reminder and document tracker for Android and
+Windows, by A.R.J. Part of the FORGE family. Works fully offline: no
+account, no ads, no tracking. Your data stays on your device.
+
+Repository: https://github.com/ARJ-CODEX/garageforge
+Owner: A.R.J (github.com/ARJ-CODEX)
+
+![GarageForge dashboard](docs/screenshot-desktop.png)
+
+## Features
+
+- **Multiple vehicles** with plate, fuel type, tank capacity, odometer
+  tracking and archiving.
+- **Fuel logs** with full-tank to full-tank consumption (partial fills are
+  aggregated; missed fill-ups break the chain safely), price per unit, cost
+  per distance, and display in L/100 km, km/L, mpg (US) or mpg (UK).
+- **Service and repair history** with categories, costs, providers and
+  optional next-due date/odometer.
+- **Maintenance schedules** repeating by months, distance, or both —
+  whichever comes first — with lead-time and lead-distance warnings.
+- **Insurance and documents** (registration, inspection, warranty, licence,
+  road tax) with expiry warnings.
+- **Expenses** for parking, tolls, washing, fines and more.
+- **Reminders** screen: overdue first, then due soon, with a menu badge.
+- **Statistics**: total cost, cost per distance, average/best/worst
+  consumption, 12-month spending chart, consumption trend, category totals.
+- **Search and filters** on fuel, service and document lists.
+- **Backup and portability**: full JSON backup/restore plus CSV export and
+  import for fuel, services and expenses.
+- **Units and currency**: km or miles, litres or US/UK gallons, ten
+  currencies. Stored data is always kilometres and litres internally;
+  changing currency changes the symbol only (amounts are not converted).
+- **Polished motion everywhere**: animated menus, screen transitions,
+  dialogs (open and close), lists, tables, charts, dial, progress bars,
+  loading skeleton, and success/error/loading messages — transform/opacity
+  only, so it stays smooth, and fully respecting reduced-motion settings.
+- **GarageForge Pro** architecture (entitlements + licence-key activation)
+  with a genuinely complete free version. Payment options are announced by
+  A.R.J; the app never asks for card details.
+
+## Install
+
+- **Android**: build the APK with the included Capacitor project and GitHub
+  Actions workflow (`.github/workflows/android.yml`), or install the APK from
+  a release. Android launcher icons are in `android/res/`.
+- **Windows**: build the NSIS installer and portable executable with the
+  included Electron project and workflow (`.github/workflows/windows.yml`).
+- The same code also installs as an offline web app where supported
+  (`manifest.webmanifest` + service worker), but GarageForge is presented and
+  distributed as an installable Android/Windows application.
+
+## Development
+
+```sh
+node --test "tests/*.test.mjs"   # core logic tests
+node tests/browser-check.mjs     # Chromium desktop/mobile workflow checks
+python3 scripts/make-icons.py    # regenerate all icon formats + framing proof
+cd mobile && npm install && npm run stage && npx cap add android && npx cap sync android
+cd desktop && npm install && npm run dist
+```
+
+See `GUIDE.md` for the full user guide, `docs/RESEARCH.md` for competitor
+and standards research, and `docs/LESSONS_LEARNED.md` for decisions and
+lessons. The in-app Guide screen contains the same user guidance.
+
+## Icon
+
+Flat 2D mark: glossy-black frame (transparent outside, fully inside the
+circular launcher mask), gold garage arch with door slats, red car with gold
+headlights. No white anywhere. Master: `icon.svg`; framing proof:
+`docs/icon-framing-proof.png`.
+
+## License
+
+Proprietary A.R.J License. See `LICENSE`. Copyright (c) A.R.J.

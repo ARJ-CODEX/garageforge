@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-label="GarageForge icon">
+  <!-- GarageForge icon. Copyright (c) A.R.J. Flat 2D, no white, transparent outside the frame. -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#22222c"/><stop offset="1" stop-color="#08080c"/>
+    </linearGradient>
+    <clipPath id="frame"><rect x="92" y="92" width="840" height="840" rx="262"/></clipPath>
+    <clipPath id="arch"><path d="M262 820 L262 460 A250 250 0 0 1 762 460 L762 820 Z"/></clipPath>
+  </defs>
+  <rect x="92" y="92" width="840" height="840" rx="262" fill="url(#bg)"/>
+  <g clip-path="url(#frame)"><polygon points="180,1024 560,0 760,0 380,1024" fill="#ffd66e" opacity="0.10"/></g>
+  <rect x="118" y="118" width="788" height="788" rx="236" fill="none" stroke="#c48a14" stroke-width="10"/>
+  <path d="M262 820 L262 460 A250 250 0 0 1 762 460 L762 820 Z" fill="#121218"/>
+  <g clip-path="url(#arch)" stroke="#78581a" stroke-width="9">
+    <line x1="280" y1="300" x2="744" y2="300"/><line x1="280" y1="344" x2="744" y2="344"/>
+    <line x1="280" y1="388" x2="744" y2="388"/><line x1="280" y1="432" x2="744" y2="432"/>
+  </g>
+  <path d="M262 820 L262 460 A250 250 0 0 1 762 460 L762 820" fill="none" stroke="#f5c542" stroke-width="26"/>
+  <line x1="256" y1="820" x2="768" y2="820" stroke="#f5c542" stroke-width="20"/>
+  <circle cx="512" cy="222" r="26" fill="#e01e26" stroke="#f5c542" stroke-width="8"/>
+  <rect x="368" y="500" width="288" height="140" rx="64" fill="#960c14"/>
+  <rect x="392" y="522" width="240" height="96" rx="44" fill="#181c28"/>
+  <line x1="512" y1="522" x2="512" y2="618" stroke="#960c14" stroke-width="14"/>
+  <rect x="308" y="606" width="408" height="156" rx="58" fill="#e01e26"/>
+  <rect x="452" y="676" width="120" height="48" rx="20" fill="#101014" stroke="#c48a14" stroke-width="6"/>
+  <g stroke="#f5c542" stroke-width="8"><line x1="482" y1="684" x2="482" y2="716"/><line x1="512" y1="684" x2="512" y2="716"/><line x1="542" y1="684" x2="542" y2="716"/></g>
+  <circle cx="372" cy="688" r="40" fill="#ffe08a" stroke="#c48a14" stroke-width="8"/>
+  <circle cx="652" cy="688" r="40" fill="#ffe08a" stroke="#c48a14" stroke-width="8"/>
+  <circle cx="372" cy="688" r="16" fill="#f5c542"/><circle cx="652" cy="688" r="16" fill="#f5c542"/>
+  <circle cx="368" cy="770" r="46" fill="#0a0a0e" stroke="#c48a14" stroke-width="9"/>
+  <circle cx="656" cy="770" r="46" fill="#0a0a0e" stroke="#c48a14" stroke-width="9"/>
+  <circle cx="368" cy="770" r="17" fill="#f5c542"/><circle cx="656" cy="770" r="17" fill="#f5c542"/>
+</svg>
