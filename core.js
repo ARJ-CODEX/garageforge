@@ -33,7 +33,15 @@
   }
   const toMs = (s) => { const [y, m, d] = s.split("-").map(Number); return Date.UTC(y, m - 1, d); };
   const fmtDate = (ms) => new Date(ms).toISOString().slice(0, 10);
-  const todayStr = (now) => fmtDate(now === undefined ? Date.now() : now);
+  /* "Today" is the user's LOCAL calendar day, not the UTC day: at 01:00 in
+     Tehran (UTC+3:30) the UTC date is still yesterday, which would shift
+     expiry/overdue states by a day. Stored dates stay YYYY-MM-DD calendar
+     days and all differences are computed in UTC, so DST never intrudes. */
+  const todayStr = (now) => {
+    const d = new Date(now === undefined ? Date.now() : now);
+    const pad = (n) => String(n).padStart(2, "0");
+    return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
+  };
   const addDays = (s, days) => fmtDate(toMs(s) + days * 86400000);
   const daysBetween = (a, b) => Math.round((toMs(b) - toMs(a)) / 86400000);
   function addMonths(s, months) {
@@ -120,12 +128,13 @@
   function cleanSchedule(s, vehicleIds) {
     if (!s || typeof s !== "object" || !vehicleIds.has(s.vehicleId)) return null;
     if (!text(s.title, 120).trim()) return null;
+    const intervalMonths = isNum(s.intervalMonths) && s.intervalMonths > 0 ? Math.min(1200, Math.round(s.intervalMonths)) : null;
     const intervalDays = isNum(s.intervalDays) && s.intervalDays > 0 ? Math.min(36500, Math.round(s.intervalDays)) : null;
     const intervalKm = isNum(s.intervalKm) && s.intervalKm > 0 ? Math.min(MAX_ODO_KM, s.intervalKm) : null;
-    if (!intervalDays && !intervalKm) return null;
+    if (!intervalMonths && !intervalDays && !intervalKm) return null;
     return {
       id: text(s.id, 64) || uid(), vehicleId: s.vehicleId, title: text(s.title, 120).trim(),
-      intervalDays, intervalKm,
+      intervalMonths, intervalDays, intervalKm,
       lastDate: isValidDate(s.lastDate) ? s.lastDate : "",
       lastOdometerKm: isNum(s.lastOdometerKm) && s.lastOdometerKm >= 0 && s.lastOdometerKm <= MAX_ODO_KM ? s.lastOdometerKm : null,
       leadDays: clampNum(s.leadDays, 0, 3650, 14), leadKm: clampNum(s.leadKm, 0, 1e6, 500),
@@ -198,15 +207,15 @@
   function fuelSegments(entries) {
     const sorted = [...entries].sort((a, b) => a.odometerKm - b.odometerKm || (a.date < b.date ? -1 : 1));
     const segments = [];
-    let baseline = null, pendingVolume = 0, pendingCost = 0, pendingCount = 0;
+    let baseline = null, pendingVolume = 0, pendingCost = 0, pendingCount = 0, pendingMissingCost = false;
     for (const e of sorted) {
-      if (e.missedPrevious) { baseline = e.fullTank ? e : null; pendingVolume = 0; pendingCost = 0; pendingCount = 0; continue; }
+      if (e.missedPrevious) { baseline = e.fullTank ? e : null; pendingVolume = 0; pendingCost = 0; pendingCount = 0; pendingMissingCost = false; continue; }
       if (!baseline) {
         if (e.fullTank) baseline = e;
         continue;
       }
       pendingVolume += e.volumeL;
-      if (isNum(e.totalCost)) pendingCost += e.totalCost;
+      if (isNum(e.totalCost)) pendingCost += e.totalCost; else pendingMissingCost = true;
       pendingCount += 1;
       if (e.fullTank) {
         const distanceKm = e.odometerKm - baseline.odometerKm;
@@ -215,11 +224,14 @@
             fromId: baseline.id, toId: e.id, fromDate: baseline.date, toDate: e.date,
             fromOdometerKm: baseline.odometerKm, toOdometerKm: e.odometerKm,
             distanceKm, volumeL: pendingVolume, cost: pendingCost,
+            costComplete: !pendingMissingCost,
             fills: pendingCount, l100: pendingVolume / distanceKm * 100,
-            costPerKm: pendingCost > 0 ? pendingCost / distanceKm : null
+            /* A segment with a fill of unknown cost must not present a
+               partial sum as an exact cost per distance. */
+            costPerKm: !pendingMissingCost && pendingCost > 0 ? pendingCost / distanceKm : null
           });
         }
-        baseline = e; pendingVolume = 0; pendingCost = 0; pendingCount = 0;
+        baseline = e; pendingVolume = 0; pendingCost = 0; pendingCount = 0; pendingMissingCost = false;
       }
     }
     return segments;
@@ -233,7 +245,13 @@
   /* ---------- reminders ---------- */
   function scheduleStatus(sch, vehicle, today) {
     if (!sch.enabled) return { state: "disabled", dueDate: "", dueOdometerKm: null, daysLeft: null, kmLeft: null };
-    const dueDate = sch.intervalDays && sch.lastDate ? addDays(sch.lastDate, sch.intervalDays) : "";
+    /* Calendar months, not 30.44-day approximations: 31 Jan + 1 month is
+       28 Feb, and 12 months always lands on the same calendar date.
+       Legacy day-based intervals keep their exact stored due dates. */
+    const dueDate = sch.lastDate
+      ? (sch.intervalMonths ? addMonths(sch.lastDate, sch.intervalMonths)
+        : sch.intervalDays ? addDays(sch.lastDate, sch.intervalDays) : "")
+      : "";
     const dueOdo = sch.intervalKm && isNum(sch.lastOdometerKm) ? sch.lastOdometerKm + sch.intervalKm : null;
     const daysLeft = dueDate ? daysBetween(today, dueDate) : null;
     const kmLeft = dueOdo !== null && vehicle ? dueOdo - vehicle.currentOdometerKm : null;
@@ -293,8 +311,11 @@
     const total = fuelCost + serviceCost + expenseCost + documentCost;
     const vehicle = state.vehicles.find((v) => v.id === vehicleId);
     const trackedKm = vehicle ? Math.max(0, vehicle.currentOdometerKm - vehicle.initialOdometerKm) : 0;
-    const segKm = segments.reduce((a, s) => a + s.distanceKm, 0);
-    const segCost = segments.reduce((a, s) => a + s.cost, 0);
+    const completeSegs = segments.filter((s) => s.costComplete);
+    const segKm = completeSegs.reduce((a, s) => a + s.distanceKm, 0);
+    const segCost = completeSegs.reduce((a, s) => a + s.cost, 0);
+    const costedFuel = fuel.filter((f) => isNum(f.totalCost));
+    const costedVolumeL = costedFuel.reduce((a, f) => a + f.volumeL, 0);
     return {
       fuelCount: fuel.length, serviceCount: services.length,
       fuelCost, serviceCost, expenseCost, documentCost, totalCost: total,
@@ -306,8 +327,8 @@
       trackedKm,
       costPerKmAll: trackedKm > 0 && total > 0 ? total / trackedKm : null,
       fuelCostPerKm: segKm > 0 && segCost > 0 ? segCost / segKm : null,
-      avgPricePerLitre: fuel.reduce((a, f) => a + f.volumeL, 0) > 0 && fuelCost > 0
-        ? fuelCost / fuel.reduce((a, f) => a + f.volumeL, 0) : null
+      /* Price divides only by the volume of fills whose cost is known. */
+      avgPricePerLitre: costedVolumeL > 0 && fuelCost > 0 ? fuelCost / costedVolumeL : null,
     };
   }
   function monthlySpend(state, vehicleId, months, today) {
@@ -352,80 +373,181 @@
     return [headers.join(","), ...rows.map((r) => r.map(csvEscape).join(","))].join("\r\n") + "\r\n";
   }
   function parseCsv(textIn) {
-    const rows = []; let row = [], field = "", inQuotes = false;
-    const s = String(textIn || "").replace(/^\uFEFF/, "");
-    for (let i = 0; i < s.length; i++) {
-      const c = s[i];
+    const src = String(textIn || "").replace(/^\uFEFF/, "");
+    /* Delimiter from the header line: comma, semicolon (common in locales
+       that use a decimal comma) or tab. */
+    const firstLine = src.split(/\r\n|\r|\n/, 1)[0] || "";
+    const count = (ch) => firstLine.split(ch).length - 1;
+    const delim = count(";") > count(",") && count(";") >= count("\t") ? ";"
+      : count("\t") > count(",") ? "\t" : ",";
+    const rows = [], rowLines = [], errors = [];
+    let row = [], field = "", inQuotes = false, line = 1, rowStartLine = 1, fieldQuoted = false;
+    const pushRow = () => {
+      row.push(field); field = "";
+      if (row.some((x) => x.trim() !== "")) { rows.push(row); rowLines.push(rowStartLine); }
+      row = [];
+    };
+    for (let i = 0; i < src.length; i++) {
+      const c = src[i];
       if (inQuotes) {
-        if (c === '"') { if (s[i + 1] === '"') { field += '"'; i++; } else inQuotes = false; }
-        else field += c;
-      } else if (c === '"') inQuotes = true;
-      else if (c === ",") { row.push(field); field = ""; }
+        if (c === '"') { if (src[i + 1] === '"') { field += '"'; i++; } else inQuotes = false; }
+        else { if (c === "\n") line++; field += c; }
+      } else if (c === '"' && field === "") { inQuotes = true; fieldQuoted = true; }
+      else if (c === delim) { row.push(field); field = ""; fieldQuoted = false; }
       else if (c === "\n" || c === "\r") {
-        if (c === "\r" && s[i + 1] === "\n") i++;
-        row.push(field); field = "";
-        if (row.some((x) => x.trim() !== "")) rows.push(row);
-        row = [];
+        if (c === "\r" && src[i + 1] === "\n") i++;
+        line++; pushRow(); rowStartLine = line; fieldQuoted = false;
       } else field += c;
     }
-    row.push(field);
-    if (row.some((x) => x.trim() !== "")) rows.push(row);
-    if (!rows.length) return { headers: [], records: [] };
+    if (inQuotes) errors.push("Line " + rowStartLine + ": a quoted field is never closed.");
+    pushRow();
+    if (!rows.length) return { headers: [], records: [], lines: [], errors };
     const headers = rows[0].map((h) => h.trim().toLowerCase());
+    const seen = new Set();
+    for (const h of headers) {
+      if (h && seen.has(h)) errors.push("Duplicate column header: " + h + ".");
+      seen.add(h);
+    }
     const records = rows.slice(1).map((r) => {
       const rec = {};
-      headers.forEach((h, i) => { rec[h] = (r[i] === undefined ? "" : r[i]).trim(); });
+      headers.forEach((h, i) => { if (!(h in rec)) rec[h] = (r[i] === undefined ? "" : r[i]).trim(); });
       return rec;
     });
-    return { headers, records };
+    return { headers, records, lines: rowLines.slice(1), errors };
   }
   const parseNumber = (v) => {
     if (typeof v === "number") return Number.isFinite(v) ? v : null;
-    const s = String(v || "").trim().replace(/\s/g, "");
+    let s = String(v || "").trim().replace(/[\s\u00a0]/g, "");
+    if (s.includes(",") && s.includes(".")) {
+      /* The last separator is the decimal one: 1,234.50 or 1.234,50. */
+      if (s.lastIndexOf(",") > s.lastIndexOf(".")) s = s.replace(/\./g, "").replace(",", ".");
+      else s = s.replace(/,/g, "");
+    } else if (/^-?\d+,\d+$/.test(s)) s = s.replace(",", "."); // decimal comma: 12,5
     if (!/^-?\d+(\.\d+)?$/.test(s)) return null;
     const n = Number(s);
     return Number.isFinite(n) ? n : null;
   };
   const parseBool = (v) => /^(true|yes|y|1|full)$/i.test(String(v || "").trim());
+  const BOOL_WORDS = /^(true|false|yes|no|y|n|1|0|full|partial|)$/i;
 
-  /* Import fuel/service/expense CSV rows for one vehicle. Units in the file are
-     the app's current display units, converted to canonical km/litres here. */
-  function importCsvRows(kind, records, vehicleId, settings) {
+  /* Import fuel/service/expense CSV rows. Units in the file are the app's
+     current display units, converted to canonical km/litres here.
+     options: { lines:[file line per record], vehicles:[{id,name}] to honour
+     a vehicle column instead of silently filing under the active vehicle,
+     existing:[current items of this kind] for duplicate detection }.
+     Every rejected row is reported with its real file line number. */
+  function importCsvRows(kind, records, vehicleId, settings, options) {
+    const opts = options || {};
     const items = [], errors = [];
-    records.slice(0, 20000).forEach((rec, idx) => {
-      const line = idx + 2;
+    const MAX_ROWS = 20000;
+    if (records.length > MAX_ROWS)
+      errors.push("Only the first " + MAX_ROWS + " rows were read; " +
+        (records.length - MAX_ROWS) + " row(s) beyond that were not imported.");
+    const dupKey = (x) => kind === "fuel"
+      ? [x.vehicleId, x.date, Math.round(x.odometerKm * 10), Math.round(x.volumeL * 100)].join("|")
+      : kind === "services"
+        ? [x.vehicleId, x.date, x.title.toLowerCase(), x.cost].join("|")
+        : [x.vehicleId, x.date, x.title.toLowerCase(), x.amount].join("|");
+    const seenKeys = new Set((opts.existing || []).map(dupKey));
+    records.slice(0, MAX_ROWS).forEach((rec, idx) => {
+      const line = (opts.lines && opts.lines[idx]) || idx + 2;
+      const fail = (msg) => errors.push("Line " + line + ": " + msg);
       const date = rec.date || "";
-      if (!isValidDate(date)) { errors.push("Line " + line + ": invalid date (use YYYY-MM-DD)."); return; }
-      if (kind === "fuel") {
-        const odo = parseNumber(rec.odometer), vol = parseNumber(rec.volume);
-        const total = rec.total_cost === "" || rec.total_cost === undefined ? null : parseNumber(rec.total_cost);
-        if (odo === null || odo < 0) { errors.push("Line " + line + ": invalid odometer."); return; }
-        if (vol === null || vol <= 0) { errors.push("Line " + line + ": invalid volume."); return; }
-        if (total !== null && total < 0) { errors.push("Line " + line + ": invalid total_cost."); return; }
-        items.push({ id: uid(), vehicleId, date, odometerKm: distToKm(odo, settings.distanceUnit),
-          volumeL: volToLitres(vol, settings.volumeUnit), totalCost: total,
-          fullTank: parseBool(rec.full_tank), missedPrevious: parseBool(rec.missed_previous),
-          station: text(rec.station, 80), notes: text(rec.notes, 500) });
-      } else if (kind === "services") {
-        const cost = rec.cost === "" || rec.cost === undefined ? 0 : parseNumber(rec.cost);
-        const odo = rec.odometer === "" || rec.odometer === undefined ? null : parseNumber(rec.odometer);
-        if (!text(rec.title, 120).trim()) { errors.push("Line " + line + ": missing title."); return; }
-        if (cost === null || cost < 0) { errors.push("Line " + line + ": invalid cost."); return; }
-        items.push({ id: uid(), vehicleId, date, title: text(rec.title, 120).trim(),
-          category: SERVICE_CATEGORIES.includes(rec.category) ? rec.category : "Other service",
-          odometerKm: odo === null ? null : distToKm(odo, settings.distanceUnit), cost,
-          provider: text(rec.provider, 80), notes: text(rec.notes, 1000),
-          nextDate: isValidDate(rec.next_date) ? rec.next_date : "", nextOdometerKm: null });
-      } else {
-        const amount = parseNumber(rec.amount);
-        if (!text(rec.title, 120).trim()) { errors.push("Line " + line + ": missing title."); return; }
-        if (amount === null || amount < 0) { errors.push("Line " + line + ": invalid amount."); return; }
-        items.push({ id: uid(), vehicleId, date, title: text(rec.title, 120).trim(),
-          category: EXPENSE_CATEGORIES.includes(rec.category) ? rec.category : "Other",
-          amount, odometerKm: null, notes: text(rec.notes, 500) });
+      if (!isValidDate(date)) { fail("invalid date (use YYYY-MM-DD)."); return; }
+      let rowVehicleId = vehicleId;
+      if (rec.vehicle && Array.isArray(opts.vehicles) && opts.vehicles.length) {
+        const match = opts.vehicles.find((v) => v.name.trim().toLowerCase() === rec.vehicle.trim().toLowerCase());
+        if (!match) { fail('vehicle "' + rec.vehicle.slice(0, 40) + '" does not match any vehicle in GarageForge.'); return; }
+        rowVehicleId = match.id;
       }
+      const odoKm = (raw, label) => {
+        if (raw === "" || raw === undefined) return null;
+        const n = parseNumber(raw);
+        if (n === null || n < 0) { fail("invalid " + label + "."); return undefined; }
+        const km = distToKm(n, settings.distanceUnit);
+        if (km > MAX_ODO_KM) { fail(label + " is implausibly large."); return undefined; }
+        return km;
+      };
+      const moneyVal = (raw, label, required) => {
+        if (raw === "" || raw === undefined) return required ? undefined : null;
+        const n = parseNumber(raw);
+        if (n === null || n < 0 || n > MAX_MONEY) { fail("invalid " + label + "."); return undefined; }
+        return n;
+      };
+      let item = null;
+      if (kind === "fuel") {
+        const odo = odoKm(rec.odometer, "odometer");
+        const volRaw = parseNumber(rec.volume);
+        const total = moneyVal(rec.total_cost, "total_cost", false);
+        if (odo === null || odo === undefined) { if (odo === null) fail("missing odometer."); return; }
+        if (volRaw === null || volRaw <= 0) { fail("invalid volume."); return; }
+        const volumeL = volToLitres(volRaw, settings.volumeUnit);
+        if (volumeL > MAX_VOLUME_L) { fail("volume is implausibly large."); return; }
+        if (total === undefined) return;
+        for (const col of ["full_tank", "missed_previous"])
+          if (rec[col] !== undefined && !BOOL_WORDS.test(rec[col].trim())) { fail("invalid " + col + " (use yes/no)."); return; }
+        item = { id: uid(), vehicleId: rowVehicleId, date, odometerKm: odo,
+          volumeL, totalCost: total,
+          fullTank: parseBool(rec.full_tank), missedPrevious: parseBool(rec.missed_previous),
+          station: text(rec.station, 80), notes: text(rec.notes, 500) };
+      } else if (kind === "services") {
+        if (!text(rec.title, 120).trim()) { fail("missing title."); return; }
+        if (rec.category && !SERVICE_CATEGORIES.includes(rec.category)) { fail('unknown category "' + rec.category.slice(0, 40) + '".'); return; }
+        const cost = moneyVal(rec.cost, "cost", false);
+        const odo = odoKm(rec.odometer, "odometer");
+        const nextOdo = odoKm(rec.next_odometer, "next_odometer");
+        if (cost === undefined || odo === undefined || nextOdo === undefined) return;
+        if (rec.next_date && !isValidDate(rec.next_date)) { fail("invalid next_date (use YYYY-MM-DD)."); return; }
+        item = { id: uid(), vehicleId: rowVehicleId, date, title: text(rec.title, 120).trim(),
+          category: rec.category || "Other service",
+          odometerKm: odo, cost: cost === null ? 0 : cost,
+          provider: text(rec.provider, 80), notes: text(rec.notes, 1000),
+          nextDate: rec.next_date || "", nextOdometerKm: nextOdo };
+      } else {
+        if (!text(rec.title, 120).trim()) { fail("missing title."); return; }
+        if (rec.category && !EXPENSE_CATEGORIES.includes(rec.category)) { fail('unknown category "' + rec.category.slice(0, 40) + '".'); return; }
+        const amount = moneyVal(rec.amount, "amount", true);
+        const odo = odoKm(rec.odometer, "odometer");
+        if (amount === undefined) { if (rec.amount === "" || rec.amount === undefined) fail("missing amount."); return; }
+        if (odo === undefined) return;
+        item = { id: uid(), vehicleId: rowVehicleId, date, title: text(rec.title, 120).trim(),
+          category: rec.category || "Other",
+          amount, odometerKm: odo, notes: text(rec.notes, 500) };
+      }
+      const key = dupKey(item);
+      if (seenKeys.has(key)) { fail("duplicate of an existing or earlier row; skipped."); return; }
+      seenKeys.add(key);
+      items.push(item);
     });
     return { items, errors };
+  }
+
+  /* ---------- backup validation ----------
+     A restore must never silently replace real data with an empty state
+     sanitised out of an unrelated JSON file. Only a GarageForge backup
+     (wrapped or raw state with the expected collections) is accepted, and
+     the caller gets counts plus how many entries were invalid/dropped. */
+  function stateCounts(st) {
+    return { vehicles: st.vehicles.length, fuel: st.fuel.length, services: st.services.length,
+      schedules: st.schedules.length, documents: st.documents.length, expenses: st.expenses.length };
+  }
+  function validateBackup(parsed) {
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+      return { ok: false, reason: "That file is not a GarageForge backup (expected a JSON object)." };
+    if (parsed.app !== undefined && parsed.app !== "GarageForge")
+      return { ok: false, reason: "That backup belongs to a different app (" + String(parsed.app).slice(0, 40) + ")." };
+    const raw = parsed.state && typeof parsed.state === "object" ? parsed.state : parsed;
+    if (!Array.isArray(raw.vehicles))
+      return { ok: false, reason: "That file is not a GarageForge backup (no vehicles list found). Nothing was changed." };
+    const collections = ["fuel", "services", "schedules", "documents", "expenses"];
+    if (!collections.some((k) => Array.isArray(raw[k])) && !raw.settings)
+      return { ok: false, reason: "That file does not look like a GarageForge backup. Nothing was changed." };
+    const state = sanitizeState(raw);
+    const rawCount = raw.vehicles.length +
+      collections.reduce((a, k) => a + (Array.isArray(raw[k]) ? raw[k].length : 0), 0);
+    const kept = Object.values(stateCounts(state)).reduce((a, n) => a + n, 0);
+    return { ok: true, state, counts: stateCounts(state), dropped: Math.max(0, rawCount - kept),
+      exportedAt: isValidDate(parsed.exportedAt) ? parsed.exportedAt : "" };
   }
 
   /* ---------- Pro entitlement architecture ----------
@@ -479,8 +601,8 @@
         { id: "sample-service-2", vehicleId: v1, date: addDays(today, -45), title: "Front brake pads (sample)", category: "Brakes", odometerKm: odo - 700, cost: 145.00, provider: "Sample garage", notes: "", sample: true }
       ],
       schedules: [
-        { id: "sample-schedule-1", vehicleId: v1, title: "Oil and filter change", intervalDays: 365, intervalKm: 10000, lastDate: addDays(today, -160), lastOdometerKm: 47800, leadDays: 30, leadKm: 500, enabled: true, sample: true },
-        { id: "sample-schedule-2", vehicleId: v2, title: "Chain clean and lubricate", intervalDays: 30, intervalKm: 800, lastDate: addDays(today, -34), lastOdometerKm: 11800, leadDays: 7, leadKm: 100, enabled: true, sample: true }
+        { id: "sample-schedule-1", vehicleId: v1, title: "Oil and filter change", intervalMonths: 12, intervalKm: 10000, lastDate: addDays(today, -160), lastOdometerKm: 47800, leadDays: 30, leadKm: 500, enabled: true, sample: true },
+        { id: "sample-schedule-2", vehicleId: v2, title: "Chain clean and lubricate", intervalMonths: 1, intervalKm: 800, lastDate: addDays(today, -34), lastOdometerKm: 11800, leadDays: 7, leadKm: 100, enabled: true, sample: true }
       ],
       documents: [
         { id: "sample-doc-1", vehicleId: v1, type: "Insurance", title: "Comprehensive insurance (sample)", provider: "Sample insurer", reference: "SAMPLE-POLICY", issueDate: addDays(today, -340), expiryDate: addDays(today, 25), cost: 420, leadDays: 30, sample: true },
@@ -502,7 +624,7 @@
     sanitizeState, defaultSettings, fuelSegments, averageConsumption,
     scheduleStatus, documentStatus, collectReminders,
     vehicleStats, monthlySpend, categoryTotals, matchesQuery,
-    csvEscape, toCsv, parseCsv, parseNumber, parseBool, importCsvRows,
+    csvEscape, toCsv, parseCsv, parseNumber, parseBool, importCsvRows, validateBackup, stateCounts,
     ENTITLEMENTS, validateLicenseKey, licenseChecksum, hasEntitlement, sampleState
   };
 });

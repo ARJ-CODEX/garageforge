@@ -22,11 +22,17 @@
     catch (e) { /* animation is decoration; never break the action */ }
   }
   let toastTimer = null;
-  function toast(msg, kind) {
+  function toast(msg, kind, action) {
     const t = $("#toast");
     if (!t) return;
-    t.textContent = msg;
-    t.className = "show toast-" + (kind || "success");
+    t.textContent = "";
+    t.append(el("span", "", msg));
+    if (action) {
+      const b = el("button", "toast-action", action.label); b.type = "button";
+      b.addEventListener("click", () => { t.classList.remove("show"); action.onClick(); });
+      t.append(b);
+    }
+    t.className = "show toast-" + (kind || "success") + (action ? " has-action" : "");
     if (kind === "error") {
       animateEl(t, [
         { transform: "translate(calc(-50% - 7px),0)" }, { transform: "translate(calc(-50% + 6px),0)" },
@@ -39,25 +45,72 @@
       ], { duration: 300 });
     }
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => t.classList.remove("show"), kind === "loading" ? 12000 : 3400);
+    toastTimer = setTimeout(() => t.classList.remove("show"), kind === "loading" ? 12000 : action ? 10000 : kind === "error" ? 7000 : 3400);
   }
 
   /* ---------- state ---------- */
-  let state, storageOk = true;
+  const PREV_KEY = KEY + ".prev";
+  let state, storageOk = true, loadWarning = "";
+  let undoSnapshot = null; // {label, state} in memory; mirrored to PREV_KEY when storage allows
   function load() {
+    let raw = null;
+    try { raw = localStorage.getItem(KEY); } catch (e) { storageOk = false; }
+    if (!raw) { state = C.sampleState(today()); if (storageOk) save(); return; }
     try {
-      const raw = localStorage.getItem(KEY);
-      if (!raw) { state = C.sampleState(today()); save(); return; }
-      state = C.sanitizeState(JSON.parse(raw));
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.vehicles)) throw new Error("bad shape");
+      state = C.sanitizeState(parsed);
     } catch (e) {
+      /* Never silently overwrite unreadable data with samples: keep the raw
+         bytes under a recovery key first, then warn visibly. */
       storageOk = false;
+      loadWarning = "Your saved GarageForge data could not be read, so sample data is shown instead. " +
+        "The unreadable data was preserved on this device; export a backup before making changes.";
+      try { localStorage.setItem(KEY + ".unreadable", raw); }
+      catch (e2) { loadWarning += " It could not be preserved (storage unavailable)."; }
       state = C.sampleState(today());
     }
+    try {
+      const prev = localStorage.getItem(PREV_KEY);
+      if (prev) { const p = JSON.parse(prev); if (p && p.state) undoSnapshot = { label: p.label || "last change", state: C.sanitizeState(p.state) }; }
+    } catch (e) { /* undo mirror is best-effort */ }
   }
+  /* Returns true only when the data actually reached storage, so callers
+     never announce success over a quota failure. */
   function save() {
-    try { localStorage.setItem(KEY, JSON.stringify(state)); }
-    catch (e) { storageOk = false; toast("Storage is full or unavailable. Export a backup from Settings.", "error"); }
+    try {
+      localStorage.setItem(KEY, JSON.stringify(state));
+      storageOk = true;
+      return true;
+    } catch (e) {
+      storageOk = false;
+      toast("Storage is full or unavailable — this change is NOT saved. Export a backup from Settings now.", "error");
+      return false;
+    }
   }
+  /* Snapshot before destructive/import actions: one-step undo, in the toast
+     and later from Settings. Mirroring to storage is best-effort (quota). */
+  function snapshotBefore(label) {
+    undoSnapshot = { label, state: JSON.parse(JSON.stringify(state)) };
+    try {
+      const serialized = JSON.stringify({ label, state: undoSnapshot.state });
+      /* Mirroring a large state would double storage use and could itself
+         push the main save over quota: keep big snapshots memory-only. */
+      if (serialized.length < 1500000) localStorage.setItem(PREV_KEY, serialized);
+      else localStorage.removeItem(PREV_KEY);
+    } catch (e) { /* memory-only undo for this session */ }
+  }
+  function restoreUndo() {
+    if (!undoSnapshot) { toast("Nothing to undo.", "error"); return; }
+    const label = undoSnapshot.label;
+    state = C.sanitizeState(undoSnapshot.state);
+    undoSnapshot = null;
+    try { localStorage.removeItem(PREV_KEY); } catch (e) {}
+    activeVehicleId = (state.vehicles.find((v) => !v.archived) || state.vehicles[0] || {}).id || "";
+    if (save()) toast("Undone: " + label + ".");
+    render();
+  }
+  const undoAction = () => ({ label: "Undo", onClick: restoreUndo });
   load();
 
   let view = "dashboard";
@@ -479,7 +532,7 @@
       const s = existing || {};
       const vehicle = selectInput(vehicleOptions(), s.vehicleId || activeVehicleId);
       const title = textInput(s.title, { maxLength: 120, placeholder: "e.g. Oil and filter change" });
-      const months = numInput(s.intervalDays ? Math.round(s.intervalDays / 30.44) : "", "1");
+      const months = numInput(s.intervalMonths || "", "1");
       const intervalDist = numInput(s.intervalKm ? round1(C.kmToDist(s.intervalKm, S().distanceUnit)) : "", "any");
       const lastDate = dateInput(s.lastDate || today());
       const av = activeVehicle();
@@ -493,14 +546,16 @@
         if (!title.value.trim()) return "Give the schedule a title.";
         const mVal = months.value === "" ? null : numVal(months);
         const dVal = intervalDist.value === "" ? null : numVal(intervalDist);
-        if ((mVal === null || mVal <= 0) && (dVal === null || dVal <= 0))
+        if ((mVal === null || mVal <= 0) && (dVal === null || dVal <= 0) && !(existing && existing.intervalDays))
           return "Set an interval in months, in distance, or both.";
+        if (mVal !== null && (mVal <= 0 || !Number.isInteger(mVal))) return "Months must be a whole number of 1 or more.";
         if (lastDate.value && !C.isValidDate(lastDate.value)) return "Last-done date is not valid.";
         const lastOdoVal = lastOdo.value === "" ? null : numVal(lastOdo);
         if (lastOdoVal !== null && lastOdoVal < 0) return "Last-done odometer cannot be negative.";
         const data = {
           id: existing ? existing.id : C.uid(), vehicleId: vehicle.value, title: title.value.trim(),
-          intervalDays: mVal ? Math.round(mVal * 30.44) : null,
+          intervalMonths: mVal || null,
+          intervalDays: mVal ? null : (existing ? existing.intervalDays || null : null),
           intervalKm: dVal ? C.distToKm(dVal, S().distanceUnit) : null,
           lastDate: lastDate.value,
           lastOdometerKm: lastOdoVal === null ? null : C.distToKm(lastOdoVal, S().distanceUnit),
@@ -514,7 +569,10 @@
       });
       grid.append(
         field("Title *", title, "", true), field("Vehicle", vehicle),
-        field("Repeat every (months)", months, "Leave blank for distance-only."),
+        field("Repeat every (months)", months,
+          existing && existing.intervalDays && !existing.intervalMonths
+            ? "Currently repeats every " + existing.intervalDays + " days. Enter months to switch to calendar months, or leave blank to keep days."
+            : "Calendar months (31 Jan + 1 month = 28 Feb). Leave blank for distance-only."),
         field("Repeat every (" + C.distLabel(S().distanceUnit) + ")", intervalDist, "Leave blank for time-only. Whichever comes first wins."),
         field("Last done date", lastDate),
         field("Last done odometer (" + C.distLabel(S().distanceUnit) + ")", lastOdo),
@@ -568,10 +626,12 @@
   }
 
   function deleteItem(collection, id, label) {
-    confirmDialog("Delete " + label + "?", "This cannot be undone. Export a backup first if you may need it.",
+    confirmDialog("Delete " + label + "?", "You can undo this right after deleting, or later from Settings.",
       "Delete", () => {
+        snapshotBefore("delete " + label);
         state[collection] = state[collection].filter((x) => x.id !== id);
-        save(); render(); toast("Deleted.");
+        const ok = save(); render();
+        if (ok) toast("Deleted.", "success", undoAction());
       });
   }
 
@@ -619,15 +679,16 @@
     keep.addEventListener("click", () => { state.welcomeDismissed = true; save(); render(); });
     const remove = el("button", "btn btn-ghost", "Remove samples, start empty"); remove.type = "button";
     remove.addEventListener("click", () => {
-      confirmDialog("Remove sample data?", "All sample vehicles and their entries will be deleted. Anything you created yourself is kept.",
+      confirmDialog("Remove sample data?", "All sample vehicles and their entries will be deleted. Anything you created yourself is kept. You can undo this from Settings.",
         "Remove samples", () => {
+          snapshotBefore("remove sample data");
           const sampleIds = new Set(state.vehicles.filter((v) => v.sample).map((v) => v.id));
           state.vehicles = state.vehicles.filter((v) => !v.sample);
           for (const key of ["fuel", "services", "schedules", "documents", "expenses"])
             state[key] = state[key].filter((x) => !x.sample && !sampleIds.has(x.vehicleId));
           state.welcomeDismissed = true;
           activeVehicleId = (state.vehicles[0] || {}).id || "";
-          save(); render(); toast("Sample data removed.");
+          const ok = save(); render(); if (ok) toast("Sample data removed.", "success", undoAction());
         });
     });
     row.append(create, keep, remove);
@@ -742,7 +803,7 @@
         const sch = state.schedules.find((s) => s.id === r.id);
         const v = vehicleById(r.vehicleId);
         if (sch) { sch.lastDate = today(); if (v) sch.lastOdometerKm = v.currentOdometerKm; }
-        save(); render(); toast("Marked done. Interval restarted from today.");
+        const ok = save(); render(); if (ok) toast("Marked done. Interval restarted from today.");
       });
       item.append(done);
     }
@@ -775,16 +836,17 @@
       const edit = el("button", "btn btn-small", "Edit"); edit.type = "button";
       edit.addEventListener("click", () => editVehicle(v));
       const arch = el("button", "btn btn-small btn-ghost", v.archived ? "Restore" : "Archive"); arch.type = "button";
-      arch.addEventListener("click", () => { v.archived = !v.archived; save(); render(); });
+      arch.addEventListener("click", () => { v.archived = !v.archived; const ok = save(); render(); if (ok) toast(v.archived ? "Vehicle archived." : "Vehicle restored."); });
       const del = el("button", "btn btn-small btn-ghost", "Delete"); del.type = "button";
       del.addEventListener("click", () => {
-        confirmDialog("Delete " + v.name + "?", "The vehicle and all its fuel, service, schedule, document and expense entries will be deleted. This cannot be undone.",
+        confirmDialog("Delete " + v.name + "?", "The vehicle and all its fuel, service, schedule, document and expense entries will be deleted. You can undo this right after, or later from Settings.",
           "Delete vehicle", () => {
+            snapshotBefore("delete vehicle " + v.name);
             state.vehicles = state.vehicles.filter((x) => x.id !== v.id);
             for (const key of ["fuel", "services", "schedules", "documents", "expenses"])
               state[key] = state[key].filter((x) => x.vehicleId !== v.id);
             if (activeVehicleId === v.id) activeVehicleId = (state.vehicles[0] || {}).id || "";
-            save(); render(); toast("Vehicle deleted.");
+            const ok = save(); render(); if (ok) toast("Vehicle deleted.", "success", undoAction());
           });
       });
       row.append(use, edit, arch, del);
@@ -835,7 +897,9 @@
       if (!entries.length) { holder.append(emptyState("No matching fill-ups", "Try a different search or vehicle filter.")); return; }
       // consumption per closing fill
       const segByTo = new Map();
-      for (const v of state.vehicles)
+      const scopeVehicles = filters.fuelVehicle === "all" ? state.vehicles
+        : state.vehicles.filter((v) => v.id === activeVehicleId);
+      for (const v of scopeVehicles)
         for (const seg of C.fuelSegments(state.fuel.filter((f) => f.vehicleId === v.id))) segByTo.set(seg.toId, seg);
       const wrap = el("div", "table-wrap");
       const table = el("table");
@@ -843,7 +907,7 @@
       for (const h of ["Date", "Vehicle", "Odometer", "Volume", "Cost", "Price", "Consumption", ""]) hr.append(el("th", "", h));
       thead.append(hr); table.append(thead);
       const tbody = el("tbody");
-      for (const f of entries.slice(0, 300)) {
+      for (const f of entries.slice(0, 100)) {
         const tr = el("tr");
         const seg = segByTo.get(f.id);
         const price = f.totalCost !== null && f.volumeL > 0
@@ -872,7 +936,7 @@
         }
       }
       table.append(tbody); wrap.append(table); holder.append(wrap);
-      if (entries.length > 300) holder.append(el("p", "muted small", "Showing the latest 300 of " + entries.length + " fill-ups. Use search to narrow down."));
+      if (entries.length > 100) holder.append(el("p", "muted small", "Showing the latest 100 of " + entries.length + " fill-ups. Use search to narrow down."));
     }
     renderList();
   }
@@ -963,7 +1027,8 @@
           const item = el("div", "list-item");
           const grow = el("div", "grow");
           grow.append(el("h3", "", sch.title));
-          const every = [sch.intervalDays ? "every " + Math.round(sch.intervalDays / 30.44) + " months" : "",
+          const every = [sch.intervalMonths ? "every " + sch.intervalMonths + (sch.intervalMonths === 1 ? " month" : " months")
+              : sch.intervalDays ? "every " + sch.intervalDays + " days" : "",
             sch.intervalKm ? "every " + dist(sch.intervalKm) : ""].filter(Boolean).join(" or ");
           grow.append(el("div", "muted small", every + " · " + reminderText(st)));
           item.append(statusPill(st.state), grow);
@@ -1239,14 +1304,17 @@
           f.totalCost ?? "", f.fullTank ? "yes" : "no", f.missedPrevious ? "yes" : "no", f.station, f.notes])), "text/csv");
     } else if (kind === "services") {
       download("garageforge-services.csv", C.toCsv(
-        ["date", "vehicle", "title", "category", "odometer", "cost", "provider", "next_date", "notes"],
+        ["date", "vehicle", "title", "category", "odometer", "cost", "provider", "next_date", "next_odometer", "notes"],
         state.services.map((s) => [s.date, nameOf(s.vehicleId), s.title, s.category,
           s.odometerKm === null ? "" : round2(C.kmToDist(s.odometerKm, S().distanceUnit)),
-          s.cost, s.provider, s.nextDate, s.notes])), "text/csv");
+          s.cost, s.provider, s.nextDate,
+          s.nextOdometerKm === null ? "" : round2(C.kmToDist(s.nextOdometerKm, S().distanceUnit)),
+          s.notes])), "text/csv");
     } else {
       download("garageforge-expenses.csv", C.toCsv(
-        ["date", "vehicle", "title", "category", "amount", "notes"],
-        state.expenses.map((e) => [e.date, nameOf(e.vehicleId), e.title, e.category, e.amount, e.notes])), "text/csv");
+        ["date", "vehicle", "title", "category", "amount", "odometer", "notes"],
+        state.expenses.map((e) => [e.date, nameOf(e.vehicleId), e.title, e.category, e.amount,
+          e.odometerKm === null ? "" : round2(C.kmToDist(e.odometerKm, S().distanceUnit)), e.notes])), "text/csv");
     }
     toast("CSV exported in your current display units (" + C.distLabel(S().distanceUnit) + ", " + C.volLabel(S().volumeUnit) + ").");
   }
@@ -1257,37 +1325,113 @@
       if (!file) return;
       if (file.size > 20 * 1024 * 1024) { toast("That file is larger than 20 MB and was not imported.", "error"); return; }
       toast("Reading " + file.name + "…", "loading");
-      file.text().then(onText).catch(() => toast("Could not read that file.", "error"));
+      file.text().then((t) => {
+        const toastEl = $("#toast");
+        if (toastEl && toastEl.className.includes("toast-loading")) toastEl.classList.remove("show");
+        onText(t);
+      }).catch(() => toast("Could not read that file.", "error"));
     });
     input.click();
   }
+  /* Preview dialog shared by JSON restore and CSV import: nothing is
+     applied until the user sees counts, warnings and every rejected line. */
+  function importPreview(title, lines, errors, confirmLabel, onConfirm) {
+    openModal(title, (body, api) => {
+      for (const line of lines) body.append(el("p", "", line));
+      if (errors && errors.length) {
+        body.append(el("h3", "", errors.length + " row(s) will be skipped"));
+        const box = el("div", "import-errors");
+        box.setAttribute("tabindex", "0");
+        box.setAttribute("aria-label", "Import problems by line");
+        for (const e of errors.slice(0, 200)) box.append(el("div", "", e));
+        if (errors.length > 200) box.append(el("div", "", "…and " + (errors.length - 200) + " more."));
+        body.append(box);
+      }
+      const actions = el("div", "modal-actions");
+      const cancel = el("button", "btn", "Cancel"); cancel.type = "button";
+      cancel.addEventListener("click", () => api.close());
+      const ok = el("button", "btn btn-red", confirmLabel); ok.type = "button";
+      ok.addEventListener("click", () => { api.close(); onConfirm(); });
+      actions.append(cancel, ok);
+      body.append(actions);
+    });
+  }
+  const countsLine = (c) => c.vehicles + " vehicle(s), " + c.fuel + " fill-up(s), " + c.services +
+    " service(s), " + c.schedules + " schedule(s), " + c.documents + " document(s), " + c.expenses + " expense(s)";
+
   function importJson() {
     pickFile(".json,application/json", (textIn) => {
       let parsed;
-      try { parsed = JSON.parse(textIn); } catch (e) { toast("That file is not valid JSON.", "error"); return; }
-      const incoming = C.sanitizeState(parsed && parsed.state ? parsed.state : parsed);
-      confirmDialog("Replace current data?",
-        "The backup contains " + incoming.vehicles.length + " vehicle(s), " + incoming.fuel.length +
-        " fill-up(s) and " + incoming.services.length + " service entries. Importing replaces everything currently in GarageForge.",
-        "Replace data", () => {
-          state = incoming;
-          activeVehicleId = (state.vehicles[0] || {}).id || "";
-          save(); render(); toast("Backup imported.");
-        });
+      try { parsed = JSON.parse(textIn); } catch (e) { toast("That file is not valid JSON. Nothing was changed.", "error"); return; }
+      const check = C.validateBackup(parsed);
+      if (!check.ok) { toast(check.reason, "error"); return; }
+      const incoming = check.state;
+      const lines = [
+        "Backup contains: " + countsLine(check.counts) + (check.exportedAt ? " (exported " + check.exportedAt + ")" : "") + ".",
+        "Current data: " + countsLine(C.stateCounts(state)) + ".",
+        "Importing REPLACES everything currently in GarageForge, including settings (" +
+          incoming.settings.currency + ", " + incoming.settings.distanceUnit + ", " +
+          C.volLabel(incoming.settings.volumeUnit) + ").",
+        "A backup of your current data will be downloaded first, and you can undo the restore afterwards."
+      ];
+      if (check.dropped) lines.push(check.dropped + " invalid entr" + (check.dropped === 1 ? "y" : "ies") +
+        " in the file will be dropped (bad dates, unknown vehicles or out-of-range values).");
+      if (!incoming.vehicles.length) lines.push("Warning: this backup contains no vehicles. Restoring it empties GarageForge.");
+      importPreview("Restore this backup?", lines, [], "Replace my data", () => {
+        snapshotBefore("restore JSON backup");
+        download("garageforge-auto-backup-before-restore-" + today() + ".json",
+          JSON.stringify({ app: "GarageForge", exportedAt: today(), state: undoSnapshot.state }, null, 2),
+          "application/json");
+        state = incoming;
+        activeVehicleId = (state.vehicles.find((v) => !v.archived) || state.vehicles[0] || {}).id || "";
+        const ok = save(); render();
+        if (ok) toast("Backup restored. Previous data was downloaded as an auto-backup.", "success", undoAction());
+      });
     });
   }
+  const CSV_REQUIRED = {
+    fuel: ["date", "odometer", "volume"],
+    services: ["date", "title"],
+    expenses: ["date", "title", "amount"]
+  };
   function importCsv(kind) {
     if (needVehicle()) return;
     pickFile(".csv,text/csv", (textIn) => {
-      const { records } = C.parseCsv(textIn);
-      if (!records.length) { toast("No data rows found in that CSV file.", "error"); return; }
-      const { items, errors } = C.importCsvRows(kind, records, activeVehicleId, S());
-      if (!items.length) { toast("Nothing imported. " + (errors[0] || "Check the file format."), "error"); return; }
-      state[kind].push(...items);
-      for (const item of items) if (item.odometerKm) bumpOdometer(activeVehicleId, item.odometerKm);
-      save(); render();
-      toast("Imported " + items.length + " row(s) into " + activeVehicle().name +
-        (errors.length ? ". Skipped " + errors.length + " invalid row(s): " + errors[0] : "."));
+      const { headers, records, lines, errors: parseErrors } = C.parseCsv(textIn);
+      if (!records.length) { toast("No data rows found in that CSV file. Nothing was changed.", "error"); return; }
+      const missing = CSV_REQUIRED[kind].filter((h) => !headers.includes(h));
+      if (missing.length) {
+        importPreview("This CSV cannot be imported",
+          ["Missing required column(s): " + missing.join(", ") + ".",
+           "Found columns: " + (headers.filter(Boolean).join(", ") || "none") + ".",
+           "Export a " + kind + " CSV from GarageForge to see the exact expected headers. Nothing was changed."],
+          parseErrors, "Close", () => {});
+        return;
+      }
+      const { items, errors } = C.importCsvRows(kind, records, activeVehicleId, S(),
+        { lines, vehicles: state.vehicles, existing: state[kind] });
+      const allErrors = parseErrors.concat(errors);
+      const targets = [...new Set(items.map((i) => (vehicleById(i.vehicleId) || {}).name || "?"))];
+      const previewLines = [
+        items.length + " valid row(s) will be added" +
+          (targets.length ? " to: " + targets.join(", ") : "") + ".",
+        "Numbers are read in your current display units (" + C.distLabel(S().distanceUnit) +
+          ", " + C.volLabel(S().volumeUnit) + ") with YYYY-MM-DD dates. Rows naming a vehicle go to that vehicle; rows without one go to the active vehicle (" +
+          activeVehicle().name + ").",
+        "Duplicates of existing rows are skipped. You can undo the whole import afterwards."
+      ];
+      if (!items.length) previewLines.push("No valid rows: nothing will be imported.");
+      importPreview("Import " + kind + " CSV?", previewLines, allErrors,
+        items.length ? "Import " + items.length + " row(s)" : "Close", () => {
+          if (!items.length) return;
+          snapshotBefore("import " + kind + " CSV");
+          state[kind].push(...items);
+          for (const item of items) if (item.odometerKm) bumpOdometer(item.vehicleId, item.odometerKm);
+          const ok = save(); render();
+          if (ok) toast("Imported " + items.length + " row(s)" +
+            (allErrors.length ? "; skipped " + allErrors.length + " (see preview)." : "."),
+            "success", undoAction());
+        });
     });
   }
 
@@ -1313,13 +1457,19 @@
     const apply = el("button", "btn btn-gold", "Apply settings"); apply.type = "button";
     apply.style.marginTop = "14px";
     apply.addEventListener("click", () => {
-      const currencyChanged = currency.value !== S().currency;
-      state.settings = { currency: currency.value, distanceUnit: distanceUnit.value,
-        volumeUnit: volumeUnit.value, consumptionMode: consumptionMode.value, theme: theme.value };
-      save(); render();
-      toast(currencyChanged
-        ? "Settings saved. Note: existing amounts keep their numbers; only the currency symbol changed."
-        : "Settings saved.");
+      const applySettings = () => {
+        state.settings = { currency: currency.value, distanceUnit: distanceUnit.value,
+          volumeUnit: volumeUnit.value, consumptionMode: consumptionMode.value, theme: theme.value };
+        const ok = save(); render();
+        if (ok) toast("Settings saved.");
+      };
+      if (currency.value !== S().currency) {
+        confirmDialog("Change currency symbol only?",
+          "Amounts are NOT converted: 100 " + S().currency + " will become 100 " + currency.value +
+          ". Only do this if your amounts were already recorded in " + currency.value +
+          ", or export a backup first.",
+          "Relabel amounts", applySettings, "Keep " + S().currency);
+      } else applySettings();
     });
     units.append(apply);
     grid.append(units);
@@ -1344,20 +1494,29 @@
       b.addEventListener("click", fn); dataRow.append(b);
     }
     data.append(dataRow);
-    data.append(el("p", "muted small", "CSV import adds rows to the active vehicle and expects the same headers as the export, " +
-      "dates as YYYY-MM-DD, and numbers in your current display units."));
+    data.append(el("p", "muted small", "CSV import previews valid rows and every skipped line before applying, " +
+      "expects the same headers as the export, dates as YYYY-MM-DD, and numbers in your current display units. " +
+      "JSON restore validates the backup, downloads an auto-backup of current data first, and can be undone."));
     const danger = el("button", "btn btn-red btn-small", "Delete all data"); danger.type = "button";
     danger.addEventListener("click", () => {
-      confirmDialog("Delete all GarageForge data?", "Every vehicle and entry on this device will be deleted. Export a backup first if you may need it.",
+      confirmDialog("Delete all GarageForge data?", "Every vehicle and entry on this device will be deleted. You can undo this right after, or later from Settings; an exported backup is still the safest copy.",
         "Delete everything", () => {
+          snapshotBefore("delete all data");
           const settings = state.settings;
           state = C.sanitizeState({ settings });
           state.welcomeDismissed = true;
           activeVehicleId = "";
-          save(); render(); toast("All data deleted.");
+          const ok = save(); render();
+          if (ok) toast("All data deleted.", "success", undoAction());
         });
     });
     data.append(danger);
+    if (undoSnapshot) {
+      const undoBtn = el("button", "btn btn-small", "Undo: " + undoSnapshot.label); undoBtn.type = "button";
+      undoBtn.style.marginLeft = "10px";
+      undoBtn.addEventListener("click", restoreUndo);
+      data.append(undoBtn);
+    }
     grid.append(data);
 
     const pro = el("div", "card");
@@ -1382,7 +1541,7 @@
       const result = C.validateLicenseKey(keyInput.value);
       if (!result.valid) { toast(result.reason, "error"); return; }
       state.pro = { licenseKey: keyInput.value.trim().toUpperCase(), activatedAt: today() };
-      save(); render(); toast("Pro activated on this device.");
+      const ok = save(); render(); if (ok) toast("Pro activated on this device.");
     });
     keyRow.append(keyInput, activate);
     pro.append(keyRow);
@@ -1390,7 +1549,7 @@
 
     const about = el("div", "card");
     about.append(el("h3", "", "About"));
-    about.append(el("p", "", "GarageForge 1.0.1 — a FORGE application by A.R.J for Android and Windows."));
+    about.append(el("p", "", "GarageForge 1.0.2 — a FORGE application by A.R.J for Android and Windows."));
     const linkP = el("p");
     const a = el("a", "", "github.com/ARJ-CODEX");
     a.href = "https://github.com/ARJ-CODEX"; a.target = "_blank"; a.rel = "noopener noreferrer";
@@ -1445,6 +1604,17 @@
     const root = $("#view");
     root.textContent = "";
     const panel = el("div", "view-panel");
+    if (loadWarning || !storageOk) {
+      const warn = el("div", "storage-warning");
+      warn.setAttribute("role", "alert");
+      warn.append(el("strong", "", "Storage warning. "));
+      warn.append(el("span", "", loadWarning ||
+        "Local storage is full or unavailable, so changes may not be saved. Export a JSON backup now."));
+      const exp = el("button", "btn btn-small btn-gold", "Export backup"); exp.type = "button";
+      exp.addEventListener("click", exportJson);
+      warn.append(exp);
+      panel.append(warn);
+    }
     root.append(panel);
     ({ dashboard: viewDashboard, vehicles: viewVehicles, fuel: viewFuel, service: viewService,
        reminders: viewReminders, documents: viewDocuments, stats: viewStats,

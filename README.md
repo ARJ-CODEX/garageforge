@@ -18,7 +18,7 @@ Owner: A.R.J (github.com/ARJ-CODEX)
   per distance, and display in L/100 km, km/L, mpg (US) or mpg (UK).
 - **Service and repair history** with categories, costs, providers and
   optional next-due date/odometer.
-- **Maintenance schedules** repeating by months, distance, or both —
+- **Maintenance schedules** repeating by calendar months, distance, or both —
   whichever comes first — with lead-time and lead-distance warnings.
 - **Insurance and documents** (registration, inspection, warranty, licence,
   road tax) with expiry warnings.
@@ -28,7 +28,11 @@ Owner: A.R.J (github.com/ARJ-CODEX)
   consumption, 12-month spending chart, consumption trend, category totals.
 - **Search and filters** on fuel, service and document lists.
 - **Backup and portability**: full JSON backup/restore plus CSV export and
-  import for fuel, services and expenses.
+  import for fuel, services and expenses. Imports preview valid rows and
+  every skipped line before applying; duplicates are skipped; restore only
+  accepts a real GarageForge backup, downloads an auto-backup first, and
+  deletes/imports/restores can be undone. Storage failures warn visibly and
+  are never reported as saved.
 - **Units and currency**: km or miles, litres or US/UK gallons, ten
   currencies. Stored data is always kilometres and litres internally;
   changing currency changes the symbol only (amounts are not converted).
@@ -50,6 +54,9 @@ Owner: A.R.J (github.com/ARJ-CODEX)
 - The same code also installs as an offline web app where supported
   (`manifest.webmanifest` + service worker), but GarageForge is presented and
   distributed as an installable Android/Windows application.
+- GarageForge is proprietary A.R.J software, so it is distributed directly
+  (APK/installer from releases) rather than through F-Droid, whose catalogue
+  requires a free/open-source licence.
 
 ## Development
 
@@ -58,7 +65,7 @@ node --test "tests/*.test.mjs"   # core logic tests
 node tests/browser-check.mjs     # Chromium desktop/mobile workflow checks
 python3 scripts/make-icons.py    # regenerate all icon formats + framing proof
 cd mobile && npm install && npm run stage && npx cap add android && npx cap sync android
-cd desktop && npm install && npm run dist
+cd desktop && npm install && npm run dist   # stages desktop/www first
 ```
 
 See `GUIDE.md` for the full user guide, `docs/RESEARCH.md` for competitor

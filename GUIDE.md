@@ -37,8 +37,9 @@ available inside the app under Guide.
 - Log oil, tyres, brakes, repairs and inspections with date, odometer, cost
   and provider. A next-due date/odometer adds a reminder.
 - Parking, tolls, washing, fines and accessories go under Other expenses.
-- Schedules repeat by months, distance, or both — whichever comes first —
-  with lead warnings. Mark done restarts the interval.
+- Schedules repeat by calendar months (31 Jan + 1 month = 28 Feb),
+  distance, or both — whichever comes first — with lead warnings.
+  Mark done restarts the interval. Dates use your local calendar day.
 
 ## Insurance and documents
 
@@ -56,7 +57,17 @@ available inside the app under Guide.
 
 - Settings → Your data: JSON backup/restore; CSV export/import for fuel,
   services and expenses. CSV uses your display units and YYYY-MM-DD dates,
-  with the same headers as the export. Import reports invalid lines.
+  with the same headers as the export (comma, semicolon or tab separated).
+- Every import shows a preview first: how many rows are valid, which
+  vehicle they go to, and every skipped line with its line number.
+  Duplicate rows are skipped. A vehicle column naming one of your vehicles
+  files rows under that vehicle.
+- JSON restore only accepts a real GarageForge backup, shows current vs
+  backup counts, downloads an auto-backup of your current data first, and
+  can be undone. Deletes and imports can also be undone from the message
+  shown afterwards or from Settings.
+- If storage is full or unavailable, GarageForge warns you visibly and
+  never claims a change was saved. Export a backup immediately.
 - Keep backups safe: uninstalling can delete local data.
 
 ## Units and currency
@@ -64,7 +75,7 @@ available inside the app under Guide.
 - Distance km/mi, volume L/gal (US)/gal (UK). Stored data is always
   kilometres and litres; units change display and entry only.
 - One currency for all amounts. Changing currency changes the symbol only;
-  amounts are not converted.
+  amounts are not converted. GarageForge asks you to confirm this first.
 
 ## Navigation
 
@@ -93,6 +104,7 @@ available inside the app under Guide.
 - No consumption figure: you need two full-tank fill-ups with no missed
   fill-up between them.
 - Reminder looks wrong: check the current odometer and last-done values.
+  Expiry and overdue states use your local calendar date.
 - Data missing after reinstall: restore your JSON backup.
 
 ## Privacy

@@ -3,4 +3,5 @@ dist/
 mobile/www/
 mobile/android/
 desktop/dist/
+desktop/www/
 *.log

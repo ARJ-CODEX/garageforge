@@ -78,3 +78,29 @@ Author: A.R.J.
 - A first-save storage failure could crash startup: `toast()` referenced a
   `let` timer declared after `load()` ran (temporal dead zone). Helpers
   used during initialisation must be declared before it.
+
+## 1.0.2 audit lessons
+
+- **Validate before you replace.** Sanitising any JSON into an empty state
+  makes "restore the wrong file" a data-loss button. A restore must prove
+  the file is this app's backup, preview counts, auto-backup current data,
+  and offer undo — the same preview/undo pattern as CSV import and delete.
+- **"Today" is local; stored dates are calendar days.** Deriving today
+  from UTC shifts expiry/overdue by a day for most of the world. Compute
+  differences on UTC calendar days, but take today from the local clock.
+- **Months are calendar months.** Approximating a month as 30.44 days
+  moves due dates by days and drifts yearly services. Store the unit the
+  user chose; keep legacy day intervals exact instead of converting them.
+- **Partial sums are not totals.** Cost-per-distance and average price
+  must exclude (or refuse) fills whose cost is unknown, not treat them
+  as zero-cost fuel.
+- **Storage success must be earned.** `save()` returns whether bytes
+  reached storage; every caller checks it before announcing success, and
+  a persistent banner replaces a transient toast for quota failures.
+  Undo snapshots are size-guarded so mirroring them cannot itself cause
+  the quota failure. Full-state JSON is ~190 bytes per fill-up, so
+  localStorage (~5 MiB) caps history around 25k fills — warn, never lie.
+- **Packaged apps must contain their files.** Pointing a builder at
+  `../` sources while the runtime loads `../index.html` ships a blank
+  window; stage a self-contained copy and load from inside the package.
+  Likewise copy launcher icons per density, not one 512px file everywhere.

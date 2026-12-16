@@ -1,6 +1,6 @@
 {
   "name": "garageforge-desktop",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "GarageForge for Windows by A.R.J.",
   "author": "A.R.J",
   "homepage": "https://github.com/ARJ-CODEX/garageforge",
@@ -12,9 +12,14 @@
   "private": true,
   "main": "main.js",
   "scripts": {
+    "stage": "node scripts/stage-web.mjs",
+    "prestart": "npm run stage",
     "start": "electron .",
+    "predist": "npm run stage",
     "dist": "electron-builder --win nsis portable",
+    "predist:installer": "npm run stage",
     "dist:installer": "electron-builder --win nsis",
+    "predist:portable": "npm run stage",
     "dist:portable": "electron-builder --win portable"
   },
   "devDependencies": {
@@ -28,18 +33,7 @@
     "files": [
       "main.js",
       "preload.js",
-      "../index.html",
-      "../style.css",
-      "../core.js",
-      "../guide.js",
-      "../app.js",
-      "../manifest.webmanifest",
-      "../icon.svg",
-      "../icon-192.png",
-      "../icon-512.png",
-      "../icon-maskable-512.png",
-      "../apple-touch-icon.png",
-      "../favicon.ico"
+      "www/**"
     ],
     "win": {
       "target": [

@@ -2,6 +2,43 @@
 
 All notable changes to GarageForge. Author: A.R.J.
 
+## 1.0.2 — 2026-12-16
+
+- Restore/import safety: JSON restore validates that the file is a real
+  GarageForge backup (unrelated JSON can no longer wipe data), previews
+  current vs backup counts and dropped invalid entries, downloads an
+  auto-backup first, and can be undone. CSV import previews valid rows,
+  target vehicles and every skipped line with its real file line number;
+  duplicates are skipped, a vehicle column is honoured, semicolon/tab
+  files and decimal commas are accepted, and out-of-range or unknown
+  category/boolean values are rejected per line.
+- Delete undo: deleting an entry, vehicle, samples or all data, and every
+  import/restore, can be undone from the message afterwards or Settings.
+- Storage honesty: quota/unavailable storage now shows a persistent
+  warning banner and an error message; success is never announced for a
+  change that did not reach storage. Unreadable saved data is preserved
+  under a recovery key instead of being silently overwritten by samples.
+- Dates: "today" is the local calendar day (not UTC), and maintenance
+  intervals in months are true calendar months (31 Jan + 1 month =
+  28 Feb); legacy day-based intervals keep their exact due dates.
+- Calculations: a tank segment containing a fill with unknown cost no
+  longer presents a partial sum as cost-per-distance, and average fuel
+  price divides only by the volume of fills whose cost is known.
+- Currency changes ask for confirmation that amounts are relabelled, not
+  converted. CSV export now includes service next-odometer and expense
+  odometer so round-trips lose nothing.
+- Packaging: Windows build stages its own `desktop/www` copy (the
+  packaged app previously pointed outside itself); Android launcher icons
+  are copied at the correct size per density with a glossy-black adaptive
+  background; the service worker revalidates in the background and a
+  missing optional icon no longer aborts offline install.
+- Overflow/readability: long unbroken names wrap, small-screen grids and
+  list rows cannot overflow, mobile nav text and small touch targets are
+  larger.
+- Testing: core + stress suites (40 vehicles/40k fill-ups, 20k-row CSV,
+  hostile imports, quota, heavy Chromium session) plus the full Chromium
+  desktop/mobile workflow checks.
+
 ## 1.0.1 — 2026-12-16
 
 - Motion audit and polish: every click, menu, panel, screen transition,

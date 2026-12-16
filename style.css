@@ -98,7 +98,7 @@ input[type="checkbox"]:active{transform:scale(.9)}
   color:#241a02;border-color:var(--gold-dark);box-shadow:0 4px 16px rgba(245,197,66,.25)}
 .btn-red{background:linear-gradient(180deg,#f0444a,var(--red) 55%,var(--red-dark));color:#ffe9c9;border-color:var(--red-dark)}
 .btn-ghost{background:none}
-.btn-small{padding:7px 12px;min-height:38px;font-size:14px}
+.btn-small{padding:8px 13px;min-height:42px;font-size:14px}
 .btn.is-success{animation:successPop var(--dur-med) var(--ease-out) backwards}
 @keyframes successPop{0%{transform:scale(.96)}55%{transform:scale(1.045)}100%{transform:scale(1)}}
 .shake{animation:shakeX .34s var(--ease) backwards}
@@ -122,8 +122,8 @@ input[type="checkbox"]:active{transform:scale(.9)}
   transform:translateX(-100%);animation:shimmer 1.15s var(--ease) infinite}
 @keyframes shimmer{to{transform:translateX(100%)}}
 /* ---- cards & layout ---- */
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:16px}
-.grid-2{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(250px,100%),1fr));gap:16px}
+.grid-2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));gap:16px}
 .card{background:linear-gradient(180deg,var(--card2),var(--card));border:1px solid var(--line);
   border-radius:var(--radius);padding:18px;box-shadow:var(--shadow);
   animation:riseIn var(--dur-med) var(--ease-out) backwards;
@@ -164,7 +164,7 @@ input[type="checkbox"]:active{transform:scale(.9)}
 .list>.list-item:nth-child(6){animation-delay:.2s}
 .list>.list-item:nth-child(n+7){animation-delay:.24s}
 @keyframes itemIn{from{opacity:0;transform:translateX(-8px)}to{opacity:1;transform:none}}
-.list-item .grow{flex:1;min-width:200px}
+.list-item .grow{flex:1;min-width:min(200px,100%)}
 .list-item h3{margin:0 0 2px;font-size:16px}
 .empty{border:2px dashed var(--line);border-radius:var(--radius);padding:34px 22px;text-align:center;color:var(--muted);
   animation:emptyIn var(--dur-med) var(--ease-out) backwards}
@@ -301,7 +301,7 @@ details.more-options[open]>*:not(summary){animation:riseIn var(--dur-med) var(--
   .brand,.rail-foot{display:none}
   #navItems{flex-direction:row;overflow-x:auto;width:100%;gap:2px;scrollbar-width:none;
     scroll-behavior:smooth;scroll-snap-type:x proximity;-webkit-overflow-scrolling:touch}
-  .nav-item{flex-direction:column;gap:3px;padding:7px 9px;font-size:11px;border-radius:12px;white-space:nowrap;width:auto;
+  .nav-item{flex-direction:column;gap:3px;padding:7px 9px;font-size:12px;border-radius:12px;white-space:nowrap;width:auto;
     scroll-snap-align:center}
   .nav-item::before{width:18px;height:11px;transform-origin:center bottom}
   .nav-badge{position:absolute;top:2px;right:2px;margin:0}
@@ -329,3 +329,22 @@ details.more-options[open]>*:not(summary){animation:riseIn var(--dur-med) var(--
   #toast{transform:translate(-50%,0)}
   #toast.toast-loading::before{animation:none}
 }
+
+/* ---- 1.0.2: undo toast, import preview, storage warning, overflow guards ---- */
+#toast.has-action{pointer-events:auto;border-radius:18px}
+.toast-action{background:var(--gold);color:#241a02;border:0;border-radius:999px;
+  padding:7px 16px;font:inherit;font-weight:800;cursor:pointer;min-height:38px;
+  transition:transform var(--dur-press) var(--ease),background-color var(--dur-fast) var(--ease)}
+.toast-action:active{transform:scale(.94)}
+.storage-warning{border:1px solid var(--red);background:rgba(224,30,38,.16);color:#ffd7d4;
+  border-radius:var(--radius);padding:14px 16px;margin-bottom:16px;display:flex;gap:12px;
+  align-items:center;flex-wrap:wrap;animation:riseIn var(--dur-med) var(--ease-out) backwards}
+.import-errors{max-height:240px;overflow-y:auto;border:1px solid var(--line);border-radius:12px;
+  padding:12px 14px;background:var(--bg2);font-size:14px;line-height:1.55;
+  overflow-wrap:anywhere;scroll-behavior:smooth}
+.card,.list-item,.guide li,.empty,.welcome,.modal p,.stat-num,h2,h3{overflow-wrap:anywhere}
+.stat-num{font-size:clamp(22px,6vw,30px)}
+.field input,.field select,.field textarea{min-width:0;width:100%}
+.row>input{flex:1 1 200px;min-width:0}
+td,th{overflow-wrap:anywhere}
+@media (prefers-reduced-motion:reduce){.toast-action:active{transform:none!important}}

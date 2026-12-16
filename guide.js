@@ -23,7 +23,7 @@
       "Add a next-due date or odometer on a service entry and it also appears in Reminders."
     ]},
     { title: "Maintenance schedules and reminders", items: [
-      "A schedule repeats by time, by distance, or both — whichever comes first. Set when it was last done and how early you want the warning (lead time / lead distance).",
+      "A schedule repeats by calendar months (31 Jan + 1 month = 28 Feb), by distance, or both — whichever comes first. Set when it was last done and how early you want the warning (lead time / lead distance).",
       "Reminders shows overdue items first in red, then due-soon items, then everything else. Mark a schedule done to restart its interval from today and the current odometer.",
       "Reminders are calculated inside the app. Check the app regularly; GarageForge does not run background services."
     ]},
@@ -34,16 +34,18 @@
     { title: "Expenses and statistics", items: [
       "Record parking, tolls, washing, accessories, fines and other costs under Expenses (in the Service screen).",
       "Statistics shows total cost, cost per distance, average/best/worst consumption, monthly spending and spending by category.",
-      "All money uses the single currency chosen in Settings. Changing the currency changes the symbol only — amounts are not converted, so export a backup first if you switch."
+      "All money uses the single currency chosen in Settings. Changing the currency changes the symbol only — amounts are not converted, and GarageForge asks you to confirm before relabelling."
     ]},
     { title: "Search and filters", items: [
       "Fuel, Service and Documents screens have search boxes. Every word you type must match, so 'brake 2026' narrows results quickly.",
       "Filter by vehicle or category, and sort by date, odometer or cost where offered."
     ]},
     { title: "Backup, import and export", items: [
-      "Settings → Data: export a full JSON backup, or CSV files for fuel, services and expenses. Keep backups somewhere safe; uninstalling the app can delete local data.",
-      "Importing a JSON backup replaces current data after confirmation. CSV import adds rows to the active vehicle and reports any line it could not read.",
-      "CSV files use your current display units (km or miles, litres or gallons) and YYYY-MM-DD dates. The export headers show the exact format expected on import."
+      "Settings → Your data: export a full JSON backup, or CSV files for fuel, services and expenses. Keep backups somewhere safe; uninstalling the app can delete local data.",
+      "Every import shows a preview first: valid rows, target vehicle, and every skipped line with its line number. Duplicate rows are skipped, and a vehicle column naming one of your vehicles files rows under that vehicle.",
+      "JSON restore only accepts a real GarageForge backup, downloads an auto-backup of your current data first, and can be undone. Deletes and imports can be undone from the message afterwards or from Settings.",
+      "CSV files use your current display units (km or miles, litres or gallons) and YYYY-MM-DD dates; comma, semicolon and tab separators are accepted. The export headers show the exact format expected on import.",
+      "If storage is full or unavailable, GarageForge warns you visibly and never claims a change was saved. Export a backup immediately."
     ]},
     { title: "Navigation and keyboard", items: [
       "Use the menu, the Back button, your device Back button, or the Escape key to leave a screen or dialog.",
@@ -62,7 +64,7 @@
       "No consumption figure yet: you need two full-tank fill-ups for the same vehicle with no missed fill-up between them.",
       "A reminder looks wrong: check the vehicle's current odometer and the schedule's last-done date and odometer.",
       "Numbers look converted wrongly: check distance and volume units in Settings. Stored data is always kilometres and litres internally; units only change display and entry.",
-      "Data missing after reinstall: restore your JSON backup from Settings → Data."
+      "Data missing after reinstall: restore your JSON backup from Settings → Your data."
     ]},
     { title: "Privacy and safety", items: [
       "No account, no tracking, no network use. Exports are files you choose to save or share.",

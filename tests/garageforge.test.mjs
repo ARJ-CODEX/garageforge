@@ -239,3 +239,118 @@ test("every surface has an entrance, exit or feedback animation", () => {
     assert.ok(appJs.includes(needle), "missing motion wiring " + needle);
   assert.ok(indexHtml.includes("skeleton"), "loading skeleton missing");
 });
+
+/* ---- 1.0.2 regressions ---- */
+test("today is the local calendar day, not UTC", () => {
+  // 2026-12-31T21:30Z is 2027-01-01 01:00 in Tehran (UTC+3:30) and
+  // 2026-12-31 16:30 in New York; todayStr must follow the local zone.
+  const ms = Date.parse("2026-12-31T21:30:00Z");
+  const d = new Date(ms);
+  const pad = (n) => String(n).padStart(2, "0");
+  assert.equal(C.todayStr(ms), `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`);
+});
+
+test("maintenance months are calendar months; legacy days preserved", () => {
+  const v = { currentOdometerKm: 0 };
+  const sch = { enabled: true, intervalMonths: 1, intervalDays: null, intervalKm: null,
+    lastDate: "2026-01-31", lastOdometerKm: null, leadDays: 0, leadKm: 0 };
+  assert.equal(C.scheduleStatus(sch, v, "2026-02-01").dueDate, "2026-02-28");
+  assert.equal(C.scheduleStatus({ ...sch, intervalMonths: 12, lastDate: "2024-02-29" }, v, "2024-03-01").dueDate, "2025-02-28");
+  const legacy = { ...sch, intervalMonths: null, intervalDays: 30 };
+  assert.equal(C.scheduleStatus(legacy, v, "2026-02-01").dueDate, "2026-03-02");
+  const clean = C.sanitizeState({ vehicles: [{ id: "v1", name: "A" }],
+    schedules: [{ vehicleId: "v1", title: "Oil", intervalMonths: 6, lastDate: "2026-01-31" }] });
+  assert.equal(clean.schedules[0].intervalMonths, 6);
+});
+
+test("document expiry: due on the day, overdue the day after", () => {
+  const doc = { expiryDate: "2026-12-16", leadDays: 30 };
+  assert.equal(C.documentStatus(doc, "2026-12-16").state, "due");
+  assert.equal(C.documentStatus(doc, "2026-12-17").state, "overdue");
+});
+
+test("missing fill cost does not fabricate cost-per-distance or price", () => {
+  const segs = C.fuelSegments([
+    fuel("a", "2026-01-01", 0, 40, 60, true),
+    fuel("b", "2026-01-10", 300, 20, null, false),
+    fuel("c", "2026-01-20", 600, 22, 33, true)
+  ]);
+  assert.equal(segs[0].costComplete, false);
+  assert.equal(segs[0].costPerKm, null);
+  assert.ok(Math.abs(segs[0].l100 - 7) < 1e-9);
+  const state = C.sanitizeState({ vehicles: [{ id: "v1", name: "A", initialOdometerKm: 0, currentOdometerKm: 600 }],
+    fuel: [fuel("a", "2026-01-01", 0, 40, 60, true), fuel("b", "2026-01-10", 300, 20, null, false),
+           fuel("c", "2026-01-20", 600, 22, 33, true)] });
+  const stats = C.vehicleStats(state, "v1");
+  assert.equal(stats.fuelCostPerKm, null);
+  assert.ok(Math.abs(stats.avgPricePerLitre - 93 / 62) < 1e-9); // costed fills only
+});
+
+test("validateBackup rejects unrelated JSON, accepts real backups", () => {
+  assert.equal(C.validateBackup({ hello: 1 }).ok, false);
+  assert.equal(C.validateBackup({ app: "OtherApp", state: { vehicles: [] } }).ok, false);
+  assert.equal(C.validateBackup(null).ok, false);
+  assert.equal(C.validateBackup([1]).ok, false);
+  const good = C.validateBackup({ app: "GarageForge", exportedAt: "2026-12-16", state: C.sampleState("2026-12-16") });
+  assert.equal(good.ok, true);
+  assert.equal(good.counts.vehicles, 2);
+  assert.equal(good.dropped, 0);
+  const dirty = C.validateBackup({ vehicles: [{ id: "v1", name: "A" }, { name: "" }],
+    fuel: [{ vehicleId: "ghost", date: "2026-01-01", odometerKm: 1, volumeL: 1 }] });
+  assert.equal(dirty.ok, true);
+  assert.equal(dirty.dropped, 2);
+});
+
+test("CSV: semicolons, decimal commas, real line numbers, duplicates, vehicle column", () => {
+  const parsed = C.parseCsv("date;vehicle;odometer;volume;total_cost;full_tank\n\n2026-01-01;Car A;100;12,5;20;yes\n2026-01-02;Ghost;200;10;16;yes\nbad;Car A;300;10;16;yes\n");
+  assert.deepEqual(parsed.lines, [3, 4, 5]);
+  const { items, errors } = C.importCsvRows("fuel", parsed.records, "vX",
+    { distanceUnit: "km", volumeUnit: "L" },
+    { lines: parsed.lines, vehicles: [{ id: "v1", name: "Car A" }], existing: [] });
+  assert.equal(items.length, 1);
+  assert.equal(items[0].vehicleId, "v1");
+  assert.equal(items[0].volumeL, 12.5);
+  assert.ok(errors.some((e) => e.startsWith("Line 4:") && e.includes("Ghost")));
+  assert.ok(errors.some((e) => e.startsWith("Line 5:")));
+  const dup = C.importCsvRows("fuel", parsed.records.slice(0, 1), "v1",
+    { distanceUnit: "km", volumeUnit: "L" }, { vehicles: [{ id: "v1", name: "Car A" }], existing: items });
+  assert.equal(dup.items.length, 0);
+  assert.ok(dup.errors[0].includes("duplicate"));
+});
+
+test("CSV import bounds and category/bool validation", () => {
+  const settings = { distanceUnit: "km", volumeUnit: "L" };
+  const svc = C.importCsvRows("services", [
+    { date: "2026-01-01", title: "Oil", odometer: "-500", cost: "10" },
+    { date: "2026-01-01", title: "Oil", category: "Warp drive", cost: "10" },
+    { date: "2026-01-01", title: "Oil", cost: "99999999999" },
+    { date: "2026-01-01", title: "Oil", cost: "10", next_odometer: "20000", next_date: "2027-01-01" }
+  ], "v1", settings);
+  assert.equal(svc.items.length, 1);
+  assert.equal(svc.items[0].nextOdometerKm, 20000);
+  assert.equal(svc.errors.length, 3);
+  const bad = C.importCsvRows("fuel", [
+    { date: "2026-01-01", odometer: "99999999", volume: "10" },
+    { date: "2026-01-01", odometer: "100", volume: "10", full_tank: "maybe" }
+  ], "v1", settings);
+  assert.equal(bad.items.length, 0);
+  assert.equal(bad.errors.length, 2);
+  assert.equal(C.parseNumber("1,234.50"), 1234.5);
+  assert.equal(C.parseNumber("1.234,50"), 1234.5);
+  assert.equal(C.parseNumber("12,5"), 12.5);
+});
+
+test("icon and packaging references exist on disk", () => {
+  const fs2 = fs;
+  for (const f of ["icon-192.png", "icon-512.png", "icon-maskable-512.png", "icon-1024.png",
+    "apple-touch-icon.png", "favicon.ico", "icon.svg", "manifest.webmanifest", "sw.js",
+    "desktop/scripts/stage-web.mjs", "mobile/scripts/stage-web.mjs", "GUIDE.md", "guide.js", "LICENSE"])
+    assert.ok(fs2.existsSync(new URL("../" + f, import.meta.url)), "missing " + f);
+  const sw = fs2.readFileSync(new URL("../sw.js", import.meta.url), "utf8");
+  for (const asset of ["index.html", "style.css", "core.js", "guide.js", "app.js", "icon-192.png"])
+    assert.ok(sw.includes(asset), "sw cache missing " + asset);
+  const main = fs2.readFileSync(new URL("../desktop/main.js", import.meta.url), "utf8");
+  assert.ok(main.includes('"www", "index.html"'), "desktop must load staged www");
+  const guide = fs2.readFileSync(new URL("../guide.js", import.meta.url), "utf8");
+  assert.doesNotMatch(guide, /^#|Settings → Data:/m, "in-app guide must be structured, not raw markdown");
+});

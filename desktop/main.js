@@ -16,7 +16,7 @@ function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1180, height: 820, minWidth: 380, minHeight: 560,
     backgroundColor: "#0b0b0f",
-    icon: path.join(__dirname, "..", "icon-512.png"),
+    icon: path.join(__dirname, "www", "icon-512.png"),
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
@@ -29,7 +29,7 @@ function createWindow() {
     }
   });
   Menu.setApplicationMenu(null);
-  mainWindow.loadFile(path.join(__dirname, "..", "index.html"));
+  mainWindow.loadFile(path.join(__dirname, "www", "index.html"));
   // Navigation and window-open restrictions: the app is fully local.
   mainWindow.webContents.on("will-navigate", (event, url) => {
     if (!url.startsWith("file://")) event.preventDefault();
@@ -54,7 +54,7 @@ ipcMain.handle("garageforge:notify", (event, payload) => {
   const title = typeof payload?.title === "string" ? payload.title.slice(0, 80) : "GarageForge";
   const body = typeof payload?.body === "string" ? payload.body.slice(0, 240) : "";
   if (!Notification.isSupported()) return false;
-  new Notification({ title, body, icon: path.join(__dirname, "..", "icon-192.png") }).show();
+  new Notification({ title, body, icon: path.join(__dirname, "www", "icon-192.png") }).show();
   return true;
 });
 

@@ -92,8 +92,8 @@ try {
   await send("Page.enable"); await send("Runtime.enable");
   await send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
   await send("Page.navigate", { url: `http://127.0.0.1:${port}/` });
-  await wait(1200);
-  check("welcome explains samples", await evalJs(`document.body.textContent.includes('Welcome to GarageForge')`));
+  for (let i = 0; i < 25 && !(await evalJs(`document.body && document.body.textContent.includes('Welcome to GarageForge')`)); i++) await wait(200);
+  check("welcome explains samples", await evalJs(`document.body && document.body.textContent.includes('Welcome to GarageForge')`));
   check("dashboard shows sample vehicle + dial", await evalJs(`document.body.textContent.includes('Sample Hatchback') && !!document.querySelector('#view svg')`));
   check("reminder badge present", await evalJs(`!!document.querySelector('.nav-badge')`));
   check("no horizontal overflow desktop", await evalJs(`document.documentElement.scrollWidth <= innerWidth + 1`));
@@ -185,7 +185,8 @@ try {
     frames.median <= baseFrames.median + 34);
   // Hostile stored data
   await evalJs(`localStorage.setItem('garageforge.v1', JSON.stringify({vehicles:[{id:'v1',name:'<img src=x onerror=alert(1)>',currentOdometerKm:100}],fuel:[],services:[],schedules:[],documents:[],expenses:[]}))`);
-  await send("Page.reload"); await wait(1000);
+  await send("Page.reload");
+  for (let i = 0; i < 25 && !(await evalJs(`document.body && document.body.textContent.includes('<img')`)); i++) await wait(200);
   check("hostile name rendered as text", await evalJs(`!document.querySelector('#view img') && document.body.textContent.includes('<img')`));
   // Mobile + reduced motion + empty-state workflow
   await evalJs(`localStorage.removeItem('garageforge.v1')`);
@@ -224,6 +225,103 @@ try {
   await evalJs(`(()=>{const i=document.querySelector('.modal input');i.value='My Car';i.dispatchEvent(new Event('input',{bubbles:true}));})()`);
   await clickText("Create vehicle"); await wait(450);
   check("first vehicle created with name only", await evalJs(`document.body.textContent.includes('My Car')`));
+  /* ---- 1.0.2: delete undo, import preview/safety, quota, heavy session ---- */
+  const pickFileWith = async (buttonLabel, name, content, type) => {
+    await evalJs(`(()=>{window.__gfInput=null;
+      HTMLInputElement.prototype.__gfClick = HTMLInputElement.prototype.click;
+      HTMLInputElement.prototype.click = function(){ if(this.type==='file'){window.__gfInput=this;} else this.__gfClick(); };})()`);
+    await clickText(buttonLabel); await wait(250);
+    await evalJs(`(()=>{const i=window.__gfInput; const dt=new DataTransfer();
+      dt.items.add(new File([${JSON.stringify("CONTENT")}], ${JSON.stringify("NAME")}, {type:${JSON.stringify("TYPE")}}));
+      i.files=dt.files; i.dispatchEvent(new Event('change',{bubbles:true}));})()`
+      .replace('"CONTENT"', JSON.stringify(content)).replace('"NAME"', JSON.stringify(name)).replace('"TYPE"', JSON.stringify(type)));
+    await wait(600);
+    await evalJs(`HTMLInputElement.prototype.click = HTMLInputElement.prototype.__gfClick`);
+  };
+  // Fuel entry + delete + undo
+  await nav("Fuel"); await wait(300);
+  await clickText("+ Fill-up"); await wait(300);
+  await evalJs(`(()=>{const nums=[...document.querySelectorAll('.modal input[type=number]')];
+    nums[0].value='10000'; nums[1].value='40'; nums[3].value='60';
+    nums.forEach(i=>i.dispatchEvent(new Event('input',{bubbles:true})));})()`);
+  await clickText("Add fill-up"); await wait(450);
+  check("fill-up row present before delete", await evalJs(`document.body.textContent.includes('10,000')`));
+  await evalJs(`[...document.querySelectorAll('#view button')].find(b=>b.textContent==='Delete').click()`);
+  await wait(350);
+  await evalJs(`[...document.querySelectorAll('.modal button')].find(b=>b.textContent==='Delete').click()`);
+  await wait(450);
+  check("delete toast offers Undo", await evalJs(`!!document.querySelector('.toast-action')`));
+  await evalJs(`document.querySelector('.toast-action').click()`); await wait(450);
+  check("undo restores deleted fill-up", await evalJs(`document.body.textContent.includes('10,000')`));
+  // Wrong JSON must be rejected without touching data
+  await nav("Settings"); await wait(350);
+  await pickFileWith("Import JSON backup", "wrong.json", JSON.stringify({ hello: 1 }), "application/json");
+  check("unrelated JSON rejected with explanation", await evalJs(
+    `document.querySelector('#toast').textContent.includes('not a GarageForge backup')`));
+  check("data intact after rejected restore", await evalJs(
+    `JSON.parse(localStorage.getItem('garageforge.v1')).vehicles.length === 1`));
+  // CSV preview lists every bad line, then import + undo
+  const csv = ["date,vehicle,odometer,volume,total_cost,full_tank",
+    "2026-01-01,My Car,10600,42,63,yes",
+    "bad-date,My Car,11000,40,60,yes",
+    "2026-01-02,Ghost Car,11200,40,60,yes",
+    "2026-01-01,My Car,10600,42,63,yes"].join("\n");
+  await pickFileWith("Import fuel CSV", "fuel.csv", csv, "text/csv");
+  check("CSV preview shows valid count and per-line errors", await evalJs(
+    `document.body.textContent.includes('1 valid row') &&
+     document.body.textContent.includes('Line 3:') &&
+     document.body.textContent.includes('Line 4:') &&
+     document.body.textContent.includes('duplicate')`));
+  await shot("screenshot-import-preview.png");
+  await clickText("Import 1 row(s)"); await wait(500);
+  check("CSV import applied one row", await evalJs(
+    `JSON.parse(localStorage.getItem('garageforge.v1')).fuel.length === 2`));
+  await evalJs(`document.querySelector('.toast-action')?.click()`); await wait(450);
+  check("CSV import undone", await evalJs(
+    `JSON.parse(localStorage.getItem('garageforge.v1')).fuel.length === 1`));
+  // Quota failure: visible error + banner, never a success claim
+  await evalJs(`(()=>{window.__gfSet=localStorage.setItem.bind(localStorage);
+    localStorage.setItem=()=>{const e=new Error('quota');e.name='QuotaExceededError';throw e;};})()`);
+  await nav("Vehicles"); await wait(300);
+  await evalJs(`[...document.querySelectorAll('#view button')].find(b=>b.textContent==='Archive').click()`);
+  await wait(450);
+  check("quota failure shows error toast, not success", await evalJs(
+    `document.querySelector('#toast').className.includes('toast-error') &&
+     document.querySelector('#toast').textContent.includes('NOT saved')`));
+  check("quota failure shows storage warning banner", await evalJs(
+    `!!document.querySelector('.storage-warning')`));
+  await evalJs(`localStorage.setItem=window.__gfSet`);
+  // Heavy session: 30 vehicles, 6000 fill-ups, navigate + search + stats
+  await evalJs(`(()=>{const vehicles=[],fuel=[];
+    for(let v=0;v<30;v++){vehicles.push({id:'hv'+v,name:'Heavy Vehicle '+v,initialOdometerKm:0,currentOdometerKm:120000});
+      for(let i=0;i<200;i++)fuel.push({id:'hf'+v+'-'+i,vehicleId:'hv'+v,date:'2026-01-01',odometerKm:i*600,volumeL:42,totalCost:63,fullTank:true,station:'Station '+(i%17)});}
+    localStorage.setItem('garageforge.v1',JSON.stringify({version:1,settings:{currency:'USD',distanceUnit:'km',volumeUnit:'L',consumptionMode:'L100',theme:'dark'},
+      vehicles,fuel,services:[],schedules:[],documents:[],expenses:[],welcomeDismissed:true}));})()`);
+  await send("Page.reload"); await wait(1500);
+  check("heavy dataset loads (30 vehicles / 6000 fills)", await evalJs(
+    `document.body.textContent.includes('Heavy Vehicle 0')`));
+  const heavyMs = await evalJs(`(()=>{const out={};
+    for(let cycle=0;cycle<3;cycle++)
+    for(const label of ["Fuel","Statistics","Vehicles","Reminders","Dashboard"]){
+      const b=[...document.querySelectorAll('.nav-item')].find(x=>x.textContent.includes(label));
+      const t0=performance.now(); b.click(); const ms=Math.round(performance.now()-t0);
+      if(out[label]===undefined||ms<out[label])out[label]=ms;} return out;})()`);
+  console.log("Heavy-session render ms (30 vehicles, 6000 fills):", heavyMs);
+  check("heavy views render under 500 ms each", Math.max(...Object.values(heavyMs)) < 500);
+  await nav("Fuel"); await wait(400);
+  await evalJs(`(()=>{const sel=document.querySelector('.toolbar select');sel.value='all';sel.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  await wait(600);
+  check("heavy fuel list capped with explanation", await evalJs(
+    `document.body.textContent.includes('Showing the latest 100')`));
+  check("heavy session no overflow", await evalJs(`document.documentElement.scrollWidth <= innerWidth + 1`));
+  // Long unbroken names must not overflow at phone width
+  await evalJs(`(()=>{const st=JSON.parse(localStorage.getItem('garageforge.v1'));
+    st.vehicles[0].name='ExtremelyLongUnbrokenVehicleNameWithoutAnySpacesWhatsoever1234567890';
+    localStorage.setItem('garageforge.v1',JSON.stringify(st));})()`);
+  await send("Page.reload"); await wait(1200);
+  check("long unbroken vehicle name does not overflow mobile", await evalJs(
+    `document.documentElement.scrollWidth <= innerWidth + 1`));
+  await shot("screenshot-mobile-long-name.png");
 } finally {
   ws.close(); chrome.kill("SIGKILL"); server.close();
 }
