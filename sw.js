@@ -3,7 +3,7 @@
    background fetch refreshes the cache so an updated deployment is picked
    up on the next launch instead of being pinned forever by cache-first. */
 "use strict";
-const CACHE = "garageforge-v3";
+const CACHE = "garageforge-v4";
 const CORE = ["./", "index.html", "style.css", "core.js", "guide.js", "app.js",
   "manifest.webmanifest"];
 const OPTIONAL = ["icon.svg", "icon-192.png", "icon-512.png",
