@@ -354,3 +354,25 @@ test("icon and packaging references exist on disk", () => {
   const guide = fs2.readFileSync(new URL("../guide.js", import.meta.url), "utf8");
   assert.doesNotMatch(guide, /^#|Settings → Data:/m, "in-app guide must be structured, not raw markdown");
 });
+
+test("re-review: stats exact at 100k fills, SW/multi-tab/quota guards present", () => {
+  const fuel = [];
+  for (let i = 0; i < 100000; i++)
+    fuel.push({ id: "f" + i, vehicleId: "v", date: "2026-01-01",
+      odometerKm: i * 10, volumeL: 1, totalCost: 2, fullTank: true });
+  const st = C.sanitizeState({ vehicles: [{ id: "v", name: "V",
+    initialOdometerKm: 0, currentOdometerKm: 999990 }], fuel });
+  const stats = C.vehicleStats(st, "v");
+  assert.equal(stats.segments.length, 99999);
+  assert.equal(stats.bestL100, 10);
+  assert.equal(stats.worstL100, 10);
+  assert.equal(stats.averageL100, 10);
+  const sw = fs.readFileSync(new URL("../sw.js", import.meta.url), "utf8");
+  assert.match(sw, /Promise\.allSettled\(OPTIONAL/);
+  const app = fs.readFileSync(new URL("../app.js", import.meta.url), "utf8");
+  for (const needle of ["lastKnownRaw", "pendingExternalRaw",
+    'addEventListener("storage"', "parseStored", "preservedRaw",
+    "reminders.slice(0, 200)", "docs.slice(0, 200)"])
+    assert.ok(app.includes(needle), "app.js missing " + needle);
+  assert.doesNotMatch(app, /Math\.min\(\.\.\.segments/);
+});

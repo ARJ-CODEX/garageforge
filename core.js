@@ -320,8 +320,10 @@
       fuelCount: fuel.length, serviceCount: services.length,
       fuelCost, serviceCost, expenseCost, documentCost, totalCost: total,
       segments, averageL100: averageConsumption(segments),
-      bestL100: segments.length ? Math.min(...segments.map((s) => s.l100)) : null,
-      worstL100: segments.length ? Math.max(...segments.map((s) => s.l100)) : null,
+      bestL100: segments.length ?
+        segments.reduce((a, x) => Math.min(a, x.l100), Infinity) : null,
+      worstL100: segments.length ?
+        segments.reduce((a, x) => Math.max(a, x.l100), -Infinity) : null,
       lastL100: segments.length ? segments[segments.length - 1].l100 : null,
       totalVolumeL: fuel.reduce((a, f) => a + f.volumeL, 0),
       trackedKm,

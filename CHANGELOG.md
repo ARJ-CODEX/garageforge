@@ -2,6 +2,19 @@
 
 All notable changes to GarageForge. Author: A.R.J.
 
+## Unreleased
+
+
+- Added an opt-in contributor-credit policy for verified bug reporters, with consent, privacy, and anti-spam safeguards.
+- Re-review hardening: multi-tab edits can no longer silently overwrite
+  newer data (the other tab's data is reloaded and the conflict is
+  explained); unreadable saved data can be downloaded as a preserved
+  copy; a quota-failed save drops the persisted undo mirror and retries
+  once, and Undo is kept for retry instead of being discarded. Reminder,
+  document and schedule lists are capped for rendering with an honest
+  note, the consumption chart samples very long histories, and best/worst
+  tank statistics no longer spread tens of thousands of segments.
+
 ## 1.0.2 — 2026-12-16
 
 - Restore/import safety: JSON restore validates that the file is a real

@@ -51,21 +51,30 @@
   /* ---------- state ---------- */
   const PREV_KEY = KEY + ".prev";
   let state, storageOk = true, loadWarning = "";
+  let preservedRaw = ""; // unreadable saved bytes, downloadable for recovery
+  let lastKnownRaw = null; // exact stored bytes this tab last read or wrote
+  let pendingExternalRaw; // newer data from another tab, held while a form is open
   let undoSnapshot = null; // {label, state} in memory; mirrored to PREV_KEY when storage allows
+  function parseStored(raw) {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) ||
+        !Array.isArray(parsed.vehicles)) throw new Error("bad shape");
+    return C.sanitizeState(parsed);
+  }
   function load() {
     let raw = null;
     try { raw = localStorage.getItem(KEY); } catch (e) { storageOk = false; }
+    lastKnownRaw = raw;
     if (!raw) { state = C.sampleState(today()); if (storageOk) save(); return; }
     try {
-      const parsed = JSON.parse(raw);
-      if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.vehicles)) throw new Error("bad shape");
-      state = C.sanitizeState(parsed);
+      state = parseStored(raw);
     } catch (e) {
       /* Never silently overwrite unreadable data with samples: keep the raw
          bytes under a recovery key first, then warn visibly. */
       storageOk = false;
+      preservedRaw = raw;
       loadWarning = "Your saved GarageForge data could not be read, so sample data is shown instead. " +
-        "The unreadable data was preserved on this device; export a backup before making changes.";
+        "The unreadable data was preserved on this device; download the preserved copy before making changes.";
       try { localStorage.setItem(KEY + ".unreadable", raw); }
       catch (e2) { loadWarning += " It could not be preserved (storage unavailable)."; }
       state = C.sampleState(today());
@@ -75,14 +84,76 @@
       if (prev) { const p = JSON.parse(prev); if (p && p.state) undoSnapshot = { label: p.label || "last change", state: C.sanitizeState(p.state) }; }
     } catch (e) { /* undo mirror is best-effort */ }
   }
+  /* Multi-tab safety: another tab's newer data must never be silently
+     overwritten by this tab's stale copy. The storage event syncs this tab
+     (deferred while a form is open), and save() re-checks as a backstop. */
+  function applyExternal(raw) {
+    pendingExternalRaw = undefined;
+    if (raw === lastKnownRaw) return true;
+    if (!raw) {
+      state = C.sanitizeState({}); state.welcomeDismissed = true;
+      lastKnownRaw = null; activeVehicleId = "";
+    } else {
+      try { state = parseStored(raw); }
+      catch (e) {
+        preservedRaw = raw; storageOk = false;
+        try { localStorage.setItem(KEY + ".unreadable", raw); } catch (ignored) {}
+        loadWarning = "Data saved by another tab could not be read and was " +
+          "preserved unchanged. Download the preserved copy before editing.";
+        render();
+        return false;
+      }
+      lastKnownRaw = raw;
+      if (!vehicleById(activeVehicleId))
+        activeVehicleId = (state.vehicles.find((v) => !v.archived) ||
+          state.vehicles[0] || {}).id || "";
+    }
+    storageOk = true;
+    render();
+    toast("GarageForge data was updated in another tab and has been reloaded here.");
+    return true;
+  }
+  window.addEventListener("storage", (e) => {
+    if (e.key !== KEY || e.newValue === lastKnownRaw) return;
+    if (typeof modalState !== "undefined" && modalState) {
+      pendingExternalRaw = e.newValue;
+      toast("GarageForge data changed in another tab. Finish or close this " +
+        "form; the newer data will then be reloaded here.", "error");
+      return;
+    }
+    applyExternal(e.newValue);
+  });
   /* Returns true only when the data actually reached storage, so callers
      never announce success over a quota failure. */
   function save() {
+    const serialized = JSON.stringify(state);
+    let current;
+    try { current = localStorage.getItem(KEY); }
+    catch (e) { current = lastKnownRaw; }
+    if (current !== lastKnownRaw && current !== serialized) {
+      if (applyExternal(current))
+        toast("Not saved: GarageForge data changed in another tab, so the " +
+          "newer data was reloaded here. Please repeat your change.", "error");
+      return false;
+    }
     try {
-      localStorage.setItem(KEY, JSON.stringify(state));
+      localStorage.setItem(KEY, serialized);
+      lastKnownRaw = serialized;
       storageOk = true;
       return true;
     } catch (e) {
+      /* The persisted undo mirror is expendable next to the main data:
+         drop it and retry once before declaring the save failed. The
+         in-memory undo snapshot still works for this session. */
+      try {
+        if (localStorage.getItem(PREV_KEY) !== null) {
+          localStorage.removeItem(PREV_KEY);
+          localStorage.setItem(KEY, serialized);
+          lastKnownRaw = serialized;
+          storageOk = true;
+          return true;
+        }
+      } catch (e2) { /* fall through to the warning */ }
       storageOk = false;
       toast("Storage is full or unavailable — this change is NOT saved. Export a backup from Settings now.", "error");
       return false;
@@ -104,10 +175,14 @@
     if (!undoSnapshot) { toast("Nothing to undo.", "error"); return; }
     const label = undoSnapshot.label;
     state = C.sanitizeState(undoSnapshot.state);
-    undoSnapshot = null;
-    try { localStorage.removeItem(PREV_KEY); } catch (e) {}
     activeVehicleId = (state.vehicles.find((v) => !v.archived) || state.vehicles[0] || {}).id || "";
-    if (save()) toast("Undone: " + label + ".");
+    if (save()) {
+      undoSnapshot = null;
+      try { localStorage.removeItem(PREV_KEY); } catch (e) {}
+      toast("Undone: " + label + ".");
+    }
+    /* On a failed save the undo snapshot is kept, so Undo in Settings can
+       be retried after freeing space instead of being lost. */
     render();
   }
   const undoAction = () => ({ label: "Undo", onClick: restoreUndo });
@@ -231,6 +306,10 @@
   }
   function closeModal(instant) {
     if (modalState) {
+      if (pendingExternalRaw !== undefined) {
+        const raw = pendingExternalRaw;
+        setTimeout(() => applyExternal(raw), 0);
+      }
       const done = modalState; modalState = null;
       closeBackdrop(done.backdrop, instant);
       if (!instant && done.returnFocus && done.returnFocus.isConnected &&
@@ -1022,7 +1101,7 @@
           "Add schedule", () => editSchedule(null)));
       } else {
         const list = el("div", "list");
-        for (const sch of schedules) {
+        for (const sch of schedules.slice(0, 200)) {
           const st = C.scheduleStatus(sch, activeVehicle(), today());
           const item = el("div", "list-item");
           const grow = el("div", "grow");
@@ -1040,6 +1119,9 @@
           list.append(item);
         }
         holder.append(list);
+        if (schedules.length > 200)
+          holder.append(el("p", "muted small", "Showing the first 200 of " +
+            schedules.length + " schedules for this vehicle."));
       }
     }
     renderList();
@@ -1062,8 +1144,11 @@
       return;
     }
     const list = el("div", "list");
-    for (const r of reminders) list.append(reminderItem(r));
+    for (const r of reminders.slice(0, 200)) list.append(reminderItem(r));
     root.append(list);
+    if (reminders.length > 200)
+      root.append(el("p", "muted small", "Showing the 200 most urgent of " +
+        reminders.length + " reminders. Use the filter above to narrow down."));
     root.append(el("p", "muted small", "Reminders are calculated from dates and the current odometer each time you open GarageForge. Update the odometer after long trips for accurate mileage warnings."));
   }
 
@@ -1090,7 +1175,7 @@
       }
       if (!docs.length) { holder.append(emptyState("No matching documents", "Try a different search.")); return; }
       const list = el("div", "list");
-      for (const d of docs) {
+      for (const d of docs.slice(0, 200)) {
         const st = C.documentStatus(d, today());
         const item = el("div", "list-item");
         const grow = el("div", "grow");
@@ -1109,6 +1194,9 @@
         list.append(item);
       }
       holder.append(list);
+      if (docs.length > 200)
+        holder.append(el("p", "muted small", "Showing the 200 soonest-expiring of " +
+          docs.length + " documents. Use search to narrow down."));
     }
     renderList();
   }
@@ -1139,7 +1227,7 @@
       }
       const t = document.createElementNS(NS, "text");
       t.setAttribute("x", i * bw + bw / 2); t.setAttribute("y", base + 20);
-      t.setAttribute("text-anchor", "middle"); t.setAttribute("fill", "#b8ab8a"); t.setAttribute("font-size", "11");
+      t.setAttribute("text-anchor", "middle"); t.setAttribute("fill", "#b8ab8a"); t.setAttribute("font-size", "12");
       t.textContent = m.month.slice(2);
       svg.append(t);
     });
@@ -1150,11 +1238,18 @@
     svg.append(axis);
     return svg;
   }
-  function lineChart(segments) {
+  function lineChart(allSegments) {
     const NS = "http://www.w3.org/2000/svg";
     const W = 640, H = 220, pad = 34;
+    /* Sample evenly for the drawing only; statistics use every segment.
+       Drawing one circle per segment freezes with tens of thousands. */
+    const segments = allSegments.length <= 200 ? allSegments
+      : allSegments.filter((_, i) =>
+          i % Math.ceil(allSegments.length / 200) === 0 ||
+          i === allSegments.length - 1);
     const values = segments.map((s) => C.convertConsumption(s.l100, S().consumptionMode));
-    const min = Math.min(...values), max = Math.max(...values);
+    let min = Infinity, max = -Infinity;
+    for (const v of values) { if (v < min) min = v; if (v > max) max = v; }
     const span = max - min || 1;
     const x = (i) => pad + (i / Math.max(1, values.length - 1)) * (W - pad * 2);
     const y = (v) => 24 + (1 - (v - min) / span) * (H - 70);
@@ -1179,7 +1274,7 @@
     });
     const label = document.createElementNS(NS, "text");
     label.setAttribute("x", pad); label.setAttribute("y", H - 8);
-    label.setAttribute("fill", "#b8ab8a"); label.setAttribute("font-size", "11");
+    label.setAttribute("fill", "#b8ab8a"); label.setAttribute("font-size", "12");
     label.textContent = segments[0].toDate + " → " + segments[segments.length - 1].toDate +
       " · " + C.consumptionLabel(S().consumptionMode);
     svg.append(label);
@@ -1202,8 +1297,10 @@
     const v = activeVehicle();
     const scopeIds = all ? state.vehicles.map((x) => x.id) : [v.id];
     let totalCost = 0, fuelCost = 0, serviceCost = 0, otherCost = 0, segments = [];
+    let activeStats = null;
     for (const id of scopeIds) {
       const st = C.vehicleStats(state, id);
+      if (!all) activeStats = st;
       totalCost += st.totalCost; fuelCost += st.fuelCost; serviceCost += st.serviceCost;
       otherCost += st.expenseCost + st.documentCost;
       segments = segments.concat(st.segments);
@@ -1214,13 +1311,15 @@
     grid.append(
       statCard("Total cost", money(totalCost), all ? "all vehicles" : v.name),
       statCard("Average consumption", consumption(avg), segments.length + " measured tank(s)"),
-      statCard("Best tank", consumption(segments.length ? Math.min(...segments.map((s) => s.l100)) : null), ""),
-      statCard("Worst tank", consumption(segments.length ? Math.max(...segments.map((s) => s.l100)) : null), ""),
+      statCard("Best tank", consumption(segments.length ?
+        segments.reduce((a, x) => Math.min(a, x.l100), Infinity) : null), ""),
+      statCard("Worst tank", consumption(segments.length ?
+        segments.reduce((a, x) => Math.max(a, x.l100), -Infinity) : null), ""),
       statCard("Fuel", money(fuelCost), ""), statCard("Service", money(serviceCost), ""),
       statCard("Other", money(otherCost), "expenses and documents")
     );
     if (!all) {
-      const st = C.vehicleStats(state, v.id);
+      const st = activeStats;
       grid.append(statCard("Cost per distance", costPerDist(st.costPerKmAll), "over " + dist(st.trackedKm) + " tracked"));
       grid.append(statCard("Avg fuel price", st.avgPricePerLitre ? money(st.avgPricePerLitre / (S().volumeUnit === "L" ? 1 : C.litresToVol(1, S().volumeUnit))) + " / " + C.volLabel(S().volumeUnit) : "—", ""));
     }
@@ -1610,8 +1709,13 @@
       warn.append(el("strong", "", "Storage warning. "));
       warn.append(el("span", "", loadWarning ||
         "Local storage is full or unavailable, so changes may not be saved. Export a JSON backup now."));
-      const exp = el("button", "btn btn-small btn-gold", "Export backup"); exp.type = "button";
-      exp.addEventListener("click", exportJson);
+      const exp = el("button", "btn btn-small btn-gold",
+        preservedRaw ? "Download preserved copy" : "Export backup");
+      exp.type = "button";
+      exp.addEventListener("click", preservedRaw
+        ? () => download("garageforge-preserved-unreadable-data.json",
+            preservedRaw, "application/json")
+        : exportJson);
       warn.append(exp);
       panel.append(warn);
     }

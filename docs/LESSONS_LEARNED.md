@@ -104,3 +104,10 @@ Author: A.R.J.
   `../` sources while the runtime loads `../index.html` ships a blank
   window; stage a self-contained copy and load from inside the package.
   Likewise copy launcher icons per density, not one 512px file everywhere.
+
+## Contributor credit policy
+
+- Verified bug reporters may opt in to public credit by chosen display name and GitHub profile.
+- Never publish contributor credit without both verification and explicit consent; anonymous and pseudonymous reporting must remain available.
+- Keep private data, secrets, and sensitive security details out of public reports and contributor entries.
+- Credit is recognition only and does not change A.R.J ownership, copyright, licensing, payment, or decision authority.
