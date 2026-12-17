@@ -348,3 +348,9 @@ details.more-options[open]>*:not(summary){animation:riseIn var(--dur-med) var(--
 .row>input{flex:1 1 200px;min-width:0}
 td,th{overflow-wrap:anywhere}
 @media (prefers-reduced-motion:reduce){.toast-action:active{transform:none!important}}
+
+/* A.R.J English locale template */
+input[type="number"], input[inputmode="numeric"], input[inputmode="decimal"] {
+  direction: ltr; text-align: left;
+  font-variant-numeric: lining-nums tabular-nums;
+}

@@ -1622,12 +1622,12 @@
     pro.append(el("h3", "", "GarageForge Pro"));
     const isPro = C.hasEntitlement(state, "stats.advanced");
     pro.append(el("p", "", isPro ? "Pro is active on this device. Thank you for supporting A.R.J."
-      : "The free version is complete: unlimited vehicles, fuel and service history, reminders, documents, statistics and backup — no ads, no account."));
+      : "The free version is complete within generous safety limits (up to 200 vehicles and 100,000 fuel, service, or expense records): fuel and service history, reminders, documents, statistics and backup — no ads, no account."));
     const proList = el("ul");
     for (const item of ["Advanced reports and printable service history (planned)",
       "Receipt and document attachments (planned)",
       "Optional encrypted sync between Android and Windows (planned)",
-      "Priority support from A.R.J"])
+      "Priority support from A.R.J (planned)"])
       proList.append(el("li", "", item));
     pro.append(proList);
     pro.append(el("p", "muted small", "Payment and sponsor options will be announced by A.R.J at github.com/ARJ-CODEX. " +
@@ -1648,7 +1648,7 @@
 
     const about = el("div", "card");
     about.append(el("h3", "", "About"));
-    about.append(el("p", "", "GarageForge 1.0.2 — a FORGE application by A.R.J for Android and Windows."));
+    about.append(el("p", "", "GarageForge 1.0.4 — a FORGE application by A.R.J for Android and Windows."));
     const linkP = el("p");
     const a = el("a", "", "github.com/ARJ-CODEX");
     a.href = "https://github.com/ARJ-CODEX"; a.target = "_blank"; a.rel = "noopener noreferrer";
@@ -1732,11 +1732,129 @@
     window.Capacitor.Plugins.App.addListener("backButton", () => {
       if (modalState) modalState.requestClose();
       else if (historyStack.length) goBack();
-      else window.Capacitor.Plugins.App.exitApp();
+      else if (window.__arjRequestExit) window.__arjRequestExit(); else window.Capacitor.Plugins.App.exitApp();
     });
   }
   if ("serviceWorker" in navigator && location.protocol.startsWith("http")) {
     navigator.serviceWorker.register("sw.js").catch(() => {});
   }
   render();
+
+/* ---- Back law (2026-12-17) by A.R.J ----
+   Internal Back is immediate unless unsaved data or a running operation
+   would be lost. Back on the root screen (Android) and closing the desktop
+   window ask Stay/Exit first. The Android shell calls __arjBack(); the
+   desktop shell calls __arjRequestExit() and closes only if it resolves
+   true. */
+(function () {
+  if (typeof window === "undefined" || typeof document === "undefined") return;
+  var NAME = "GarageForge", RED_DOMINANT = false;
+  var open = false, settle = null, backdropEl = null, lastFocus = null;
+  function settingsDirty() {
+    if (view !== "settings") return false;
+    var s = document.querySelectorAll("#view .form-grid select");
+    if (s.length < 5) return false;
+    return s[0].value !== S().currency || s[1].value !== S().distanceUnit ||
+      s[2].value !== S().volumeUnit || s[3].value !== S().consumptionMode || s[4].value !== S().theme;
+  }
+  function leaveView() { if (historyStack.length) { try { history.back(); return; } catch (e) {} } view = "dashboard"; render(); }
+  function warning() { try { return (settingsDirty() ? "Your settings changes have not been applied and will be lost if you exit." : null) || null; } catch (e) { return null; } }
+  function flush() { try {  } catch (e) { /* best effort before exit */ } }
+  function closeDialog(result) {
+    if (!open) return;
+    open = false;
+    if (backdropEl) { backdropEl.remove(); backdropEl = null; }
+    if (lastFocus && lastFocus.focus && document.contains(lastFocus)) lastFocus.focus({ preventScroll: true });
+    var s = settle; settle = null;
+    if (s) s(result);
+  }
+  function exitNow() {
+    flush();
+    closeDialog(true);
+    try {
+      if (window.ArjNative && window.ArjNative.exitApp) { window.ArjNative.exitApp(); return; }
+      var cap = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.App;
+      if (cap && cap.exitApp) { cap.exitApp(); return; }
+    } catch (e) { /* desktop shell closes via the resolved promise */ }
+  }
+  function showDialog(title, body, stayLabel, exitLabel, onExit) {
+    if (open) return Promise.resolve(false);
+    open = true;
+    lastFocus = document.activeElement;
+    return new Promise(function (resolve) {
+      settle = resolve;
+      var gold = "#f5c542", red = "#e8102e";
+      backdropEl = document.createElement("div");
+      backdropEl.setAttribute("role", "alertdialog");
+      backdropEl.setAttribute("aria-modal", "true");
+      backdropEl.setAttribute("aria-label", title);
+      backdropEl.style.cssText = "position:fixed;inset:0;z-index:2147483000;display:flex;" +
+        "align-items:center;justify-content:center;padding:20px;box-sizing:border-box;" +
+        "background:rgba(0,0,0,.66);backdrop-filter:blur(3px)";
+      var panel = document.createElement("div");
+      panel.style.cssText = "max-width:420px;width:100%;box-sizing:border-box;border-radius:18px;" +
+        "padding:24px;color:#fff;font:inherit;border:1px solid " + gold + ";" +
+        "box-shadow:0 24px 60px rgba(0,0,0,.65),inset 0 1px 0 rgba(255,255,255,.25);" +
+        "background:" + (RED_DOMINANT
+          ? "linear-gradient(150deg,#5c0a12 0%,#a30d20 34%,#160507 72%,#0b0b0f 100%)"
+          : "linear-gradient(150deg,#26262e 0%,#0b0b0f 55%,#1a0508 100%)");
+      var h = document.createElement("h2");
+      h.textContent = title;
+      h.style.cssText = "margin:0 0 10px;font-size:1.35rem;line-height:1.25;color:" + gold;
+      var p = document.createElement("p");
+      p.textContent = body;
+      p.style.cssText = "margin:0 0 20px;line-height:1.55;font-size:1rem";
+      var row = document.createElement("div");
+      row.style.cssText = "display:flex;gap:12px;flex-wrap:wrap;justify-content:flex-end";
+      function button(label, primary) {
+        var b = document.createElement("button");
+        b.type = "button"; b.textContent = label;
+        b.style.cssText = "min-height:48px;padding:12px 26px;border-radius:999px;cursor:pointer;" +
+          "font:inherit;font-weight:700;font-size:1rem;" +
+          (primary
+            ? "border:1px solid " + gold + ";color:#fff;background:linear-gradient(180deg,#ff3350," + red + " 55%,#8f0a1d);box-shadow:0 8px 22px rgba(232,16,46,.45),inset 0 1px 0 rgba(255,255,255,.5)"
+            : "border:1px solid " + gold + ";color:" + gold + ";background:linear-gradient(180deg,#2c2c34,#0b0b0f);box-shadow:inset 0 1px 0 rgba(255,255,255,.25)");
+        return b;
+      }
+      var stay = button(stayLabel, false), exit = button(exitLabel, true);
+      stay.addEventListener("click", function () { closeDialog(false); });
+      exit.addEventListener("click", function () { onExit(); });
+      backdropEl.addEventListener("mousedown", function (e) { if (e.target === backdropEl) closeDialog(false); });
+      backdropEl.addEventListener("keydown", function (e) {
+        if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeDialog(false); }
+        if (e.key === "Tab") {
+          e.preventDefault();
+          (document.activeElement === stay ? exit : stay).focus();
+        }
+      });
+      row.appendChild(stay); row.appendChild(exit);
+      panel.appendChild(h); panel.appendChild(p); panel.appendChild(row);
+      backdropEl.appendChild(panel);
+      document.body.appendChild(backdropEl);
+      stay.focus();
+    });
+  }
+  function showExit() {
+    var w = warning();
+    return showDialog("Exit " + NAME + "?",
+      w ? w + " Exit anyway, or stay?" : "You are on the main screen. Exit " + NAME + ", or stay?",
+      "Stay", "Exit", exitNow);
+  }
+  function showDiscard(onDiscard) {
+    return showDialog("Discard unsaved changes?",
+      "These settings have not been saved. Discard them, or keep editing?",
+      "Keep editing", "Discard changes", function () { closeDialog(true); onDiscard(); });
+  }
+  window.__arjRequestExit = function () { return showExit(); };
+  window.__arjBack = function () {
+    if (open) { closeDialog(false); return true; }
+    if (document.querySelector(".arj-guide-backdrop")) { try { history.back(); } catch (e) {} return true; }
+    if (modalState) { modalState.requestClose(); return true; }
+    if (settingsDirty()) { showDiscard(leaveView); return true; }
+    if (view !== "dashboard") { leaveView(); return true; }
+    showExit();
+    return true;
+  };
+})();
+
 })();

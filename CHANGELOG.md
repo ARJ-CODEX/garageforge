@@ -1,11 +1,18 @@
 # Changelog
 
+Official downloads: https://github.com/ARJ-CODEX/garageforge/releases
+
 All notable changes to GarageForge. Author: A.R.J.
 
-## Unreleased
+## [1.0.4] - 2026-12-17
 
-- Added a prominent Download section near the top of the README and guide with the current development version, honest platform availability, official GitHub Releases link, install steps, checksum guidance, signing status, and changelog link.
+- Back law: Back on the main screen and closing the desktop window now ask Stay or Exit first, with a clear warning when unsaved work or a running operation would be lost. Internal Back stays immediate unless a form has unsaved changes.
 
+## 1.0.3 — 2026-12-16
+
+- Completeness audit: free-version copy now states the real safety limits instead of claiming unlimited records, planned Pro support is labeled planned, and the unused local-notifications plugin was removed from the Android shell.
+
+- Added a prominent Download section near the top of the README and guide with the current release version, honest platform availability, official GitHub Releases link, install steps, checksum guidance, signing status, and changelog link.
 
 - Added an opt-in contributor-credit policy for verified bug reporters, with consent, privacy, and anti-spam safeguards.
 - Re-review hardening: multi-tab edits can no longer silently overwrite
