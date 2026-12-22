@@ -13,6 +13,34 @@
   const L_PER_GAL_US = 3.785411784;
   const L_PER_GAL_UK = 4.54609;
   const MAX_MONEY = 1e9, MAX_ODO_KM = 1e7, MAX_VOLUME_L = 1e5, MAX_TEXT = 500;
+  /* Collection caps: sanitizeState truncates past these on load, so every
+     add/import path must refuse before crossing them instead of letting
+     records vanish silently on the next launch. */
+  const LIMITS = { vehicles: 200, fuel: 100000, services: 100000,
+    schedules: 5000, documents: 5000, expenses: 100000 };
+  /* Import file ceiling must cover GarageForge's own largest export:
+     a compact JSON backup at every collection cap is well under 64 MiB,
+     and a CSV export holds up to LIMITS[kind] rows, so CSV import accepts
+     the same row count instead of truncating its own export at 20,000. */
+  const IMPORT_FILE_MAX_BYTES = 64 * 1024 * 1024;
+  /* A state at every collection cap serialises to roughly 7.5 MiB, past
+     the roughly 5 MiB localStorage quota many browsers/WebViews allow.
+     Imports that large must warn BEFORE the user confirms, and must stop
+     unchanged if the save does not fit -- never delete records or photos
+     to make room. The threshold warns only; devices with a larger quota
+     can still import, and the quota-failed save rolls back honestly. */
+  const LARGE_STATE_WARN_CHARS = 4500000;
+  const serializedChars = (st) => {
+    try { return JSON.stringify(st).length; } catch (e) { return 0; }
+  };
+  const storageSizeWarning = (chars) => !(chars > LARGE_STATE_WARN_CHARS) ? "" :
+    "Warning: this data is about " + (chars / 1048576).toFixed(1) +
+    " MB when stored, which may exceed this device's storage limit for " +
+    "GarageForge. If it does not fit, the import stops and your current " +
+    "data is kept unchanged; nothing is partially imported and no records " +
+    "are deleted to make room.";
+  const wouldExceedCap = (collection, current, adding) =>
+    LIMITS[collection] !== undefined && current + adding > LIMITS[collection];
   const CURRENCIES = { USD: "$", EUR: "€", GBP: "£", JPY: "¥", INR: "₹", AUD: "A$", CAD: "C$", CHF: "CHF ", AED: "AED ", TRY: "₺" };
   const DOC_TYPES = ["Insurance", "Registration", "Inspection", "Warranty", "Driving licence", "Road tax", "Other"];
   const EXPENSE_CATEGORIES = ["Parking", "Tolls", "Washing", "Accessories", "Fines", "Tax", "Insurance", "Other"];
@@ -184,14 +212,26 @@
       consumptionMode: ["L100", "kmL", "mpgUS", "mpgUK"].includes(s.consumptionMode) ? s.consumptionMode : "L100",
       theme: s.theme === "light" ? "light" : "dark"
     };
-    const dedupe = (arr) => { const seen = new Set(); return arr.filter((x) => x && !seen.has(x.id) && seen.add(x.id)); };
-    empty.vehicles = dedupe((Array.isArray(raw.vehicles) ? raw.vehicles : []).slice(0, 200).map(cleanVehicle));
+    /* Clean and de-duplicate BEFORE applying the cap: slicing first let
+       invalid or duplicate entries eat cap slots, silently dropping valid
+       records that were within the limit. Stop once the cap is filled. */
+    const cleanCollection = (arr, limit, cleaner) => {
+      const seen = new Set(), out = [];
+      if (!Array.isArray(arr)) return out;
+      for (const rawItem of arr) {
+        if (out.length >= limit) break;
+        const item = cleaner(rawItem);
+        if (item && !seen.has(item.id)) { seen.add(item.id); out.push(item); }
+      }
+      return out;
+    };
+    empty.vehicles = cleanCollection(raw.vehicles, LIMITS.vehicles, cleanVehicle);
     const ids = new Set(empty.vehicles.map((v) => v.id));
-    empty.fuel = dedupe((Array.isArray(raw.fuel) ? raw.fuel : []).slice(0, 100000).map((f) => cleanFuel(f, ids)));
-    empty.services = dedupe((Array.isArray(raw.services) ? raw.services : []).slice(0, 100000).map((x) => cleanService(x, ids)));
-    empty.schedules = dedupe((Array.isArray(raw.schedules) ? raw.schedules : []).slice(0, 5000).map((x) => cleanSchedule(x, ids)));
-    empty.documents = dedupe((Array.isArray(raw.documents) ? raw.documents : []).slice(0, 5000).map((x) => cleanDocument(x, ids)));
-    empty.expenses = dedupe((Array.isArray(raw.expenses) ? raw.expenses : []).slice(0, 100000).map((x) => cleanExpense(x, ids)));
+    empty.fuel = cleanCollection(raw.fuel, LIMITS.fuel, (f) => cleanFuel(f, ids));
+    empty.services = cleanCollection(raw.services, LIMITS.services, (x) => cleanService(x, ids));
+    empty.schedules = cleanCollection(raw.schedules, LIMITS.schedules, (x) => cleanSchedule(x, ids));
+    empty.documents = cleanCollection(raw.documents, LIMITS.documents, (x) => cleanDocument(x, ids));
+    empty.expenses = cleanCollection(raw.expenses, LIMITS.expenses, (x) => cleanExpense(x, ids));
     if (raw.pro && typeof raw.pro === "object") {
       empty.pro = { licenseKey: text(raw.pro.licenseKey, 64), activatedAt: isValidDate(raw.pro.activatedAt) ? raw.pro.activatedAt : "" };
     }
@@ -371,6 +411,9 @@
     if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; // neutralise spreadsheet formula injection
     return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
   }
+  /* Inverse of the export formula guard, so a GarageForge CSV round-trip
+     does not accumulate a leading apostrophe on text like "=SUM(A1)". */
+  const csvUnguard = (v) => (typeof v === "string" && /^'[=+\-@\t\r]/.test(v) ? v.slice(1) : v);
   function toCsv(headers, rows) {
     return [headers.join(","), ...rows.map((r) => r.map(csvEscape).join(","))].join("\r\n") + "\r\n";
   }
@@ -441,26 +484,37 @@
   function importCsvRows(kind, records, vehicleId, settings, options) {
     const opts = options || {};
     const items = [], errors = [];
-    const MAX_ROWS = 20000;
-    if (records.length > MAX_ROWS)
-      errors.push("Only the first " + MAX_ROWS + " rows were read; " +
-        (records.length - MAX_ROWS) + " row(s) beyond that were not imported.");
+    /* Same ceiling as the collection cap and the CSV export, so a full
+       GarageForge CSV export can always be imported back. */
+    const MAX_ROWS = LIMITS[kind] || 20000;
+    /* Invalid/duplicate rows must not eat cap slots (same rule as
+       sanitizeState): scan until MAX_ROWS valid items are collected, and
+       report any rows left unread past that point in one summary. Every
+       skipped line keeps its own error, as the preview promises. */
     const dupKey = (x) => kind === "fuel"
       ? [x.vehicleId, x.date, Math.round(x.odometerKm * 10), Math.round(x.volumeL * 100)].join("|")
       : kind === "services"
         ? [x.vehicleId, x.date, x.title.toLowerCase(), x.cost].join("|")
         : [x.vehicleId, x.date, x.title.toLowerCase(), x.amount].join("|");
     const seenKeys = new Set((opts.existing || []).map(dupKey));
-    records.slice(0, MAX_ROWS).forEach((rec, idx) => {
+    let scanned = 0;
+    for (let idx = 0; idx < records.length && items.length < MAX_ROWS; idx++) {
+      scanned = idx + 1;
+      const rec = records[idx];
       const line = (opts.lines && opts.lines[idx]) || idx + 2;
       const fail = (msg) => errors.push("Line " + line + ": " + msg);
       const date = rec.date || "";
-      if (!isValidDate(date)) { fail("invalid date (use YYYY-MM-DD)."); return; }
+      if (!isValidDate(date)) { fail("invalid date (use YYYY-MM-DD)."); continue; }
       let rowVehicleId = vehicleId;
       if (rec.vehicle && Array.isArray(opts.vehicles) && opts.vehicles.length) {
-        const match = opts.vehicles.find((v) => v.name.trim().toLowerCase() === rec.vehicle.trim().toLowerCase());
-        if (!match) { fail('vehicle "' + rec.vehicle.slice(0, 40) + '" does not match any vehicle in GarageForge.'); return; }
-        rowVehicleId = match.id;
+        /* Undo the export formula guard so a vehicle named "=Car" or
+           "@Home" round-trips instead of failing to match itself. */
+        const wanted = csvUnguard(rec.vehicle.trim()).toLowerCase();
+        const matches = opts.vehicles.filter((v) => v.name.trim().toLowerCase() === wanted);
+        if (!matches.length) { fail('vehicle "' + rec.vehicle.slice(0, 40) + '" does not match any vehicle in GarageForge.'); continue; }
+        if (matches.length > 1) { fail('vehicle "' + rec.vehicle.slice(0, 40) + '" matches ' + matches.length +
+          " vehicles with that name; rename one vehicle first so rows are not filed under the wrong one."); continue; }
+        rowVehicleId = matches[0].id;
       }
       const odoKm = (raw, label) => {
         if (raw === "" || raw === undefined) return null;
@@ -481,46 +535,53 @@
         const odo = odoKm(rec.odometer, "odometer");
         const volRaw = parseNumber(rec.volume);
         const total = moneyVal(rec.total_cost, "total_cost", false);
-        if (odo === null || odo === undefined) { if (odo === null) fail("missing odometer."); return; }
-        if (volRaw === null || volRaw <= 0) { fail("invalid volume."); return; }
+        if (odo === null || odo === undefined) { if (odo === null) fail("missing odometer."); continue; }
+        if (volRaw === null || volRaw <= 0) { fail("invalid volume."); continue; }
         const volumeL = volToLitres(volRaw, settings.volumeUnit);
-        if (volumeL > MAX_VOLUME_L) { fail("volume is implausibly large."); return; }
-        if (total === undefined) return;
+        if (volumeL > MAX_VOLUME_L) { fail("volume is implausibly large."); continue; }
+        if (total === undefined) continue;
+        let badBool = false;
         for (const col of ["full_tank", "missed_previous"])
-          if (rec[col] !== undefined && !BOOL_WORDS.test(rec[col].trim())) { fail("invalid " + col + " (use yes/no)."); return; }
+          if (rec[col] !== undefined && !BOOL_WORDS.test(rec[col].trim())) {
+            fail("invalid " + col + " (use yes/no)."); badBool = true; break;
+          }
+        if (badBool) continue;
         item = { id: uid(), vehicleId: rowVehicleId, date, odometerKm: odo,
           volumeL, totalCost: total,
           fullTank: parseBool(rec.full_tank), missedPrevious: parseBool(rec.missed_previous),
-          station: text(rec.station, 80), notes: text(rec.notes, 500) };
+          station: text(csvUnguard(rec.station), 80), notes: text(csvUnguard(rec.notes), 500) };
       } else if (kind === "services") {
-        if (!text(rec.title, 120).trim()) { fail("missing title."); return; }
-        if (rec.category && !SERVICE_CATEGORIES.includes(rec.category)) { fail('unknown category "' + rec.category.slice(0, 40) + '".'); return; }
+        if (!text(rec.title, 120).trim()) { fail("missing title."); continue; }
+        if (rec.category && !SERVICE_CATEGORIES.includes(rec.category)) { fail('unknown category "' + rec.category.slice(0, 40) + '".'); continue; }
         const cost = moneyVal(rec.cost, "cost", false);
         const odo = odoKm(rec.odometer, "odometer");
         const nextOdo = odoKm(rec.next_odometer, "next_odometer");
-        if (cost === undefined || odo === undefined || nextOdo === undefined) return;
-        if (rec.next_date && !isValidDate(rec.next_date)) { fail("invalid next_date (use YYYY-MM-DD)."); return; }
-        item = { id: uid(), vehicleId: rowVehicleId, date, title: text(rec.title, 120).trim(),
+        if (cost === undefined || odo === undefined || nextOdo === undefined) continue;
+        if (rec.next_date && !isValidDate(rec.next_date)) { fail("invalid next_date (use YYYY-MM-DD)."); continue; }
+        item = { id: uid(), vehicleId: rowVehicleId, date, title: text(csvUnguard(rec.title), 120).trim(),
           category: rec.category || "Other service",
           odometerKm: odo, cost: cost === null ? 0 : cost,
-          provider: text(rec.provider, 80), notes: text(rec.notes, 1000),
+          provider: text(csvUnguard(rec.provider), 80), notes: text(csvUnguard(rec.notes), 1000),
           nextDate: rec.next_date || "", nextOdometerKm: nextOdo };
       } else {
-        if (!text(rec.title, 120).trim()) { fail("missing title."); return; }
-        if (rec.category && !EXPENSE_CATEGORIES.includes(rec.category)) { fail('unknown category "' + rec.category.slice(0, 40) + '".'); return; }
+        if (!text(rec.title, 120).trim()) { fail("missing title."); continue; }
+        if (rec.category && !EXPENSE_CATEGORIES.includes(rec.category)) { fail('unknown category "' + rec.category.slice(0, 40) + '".'); continue; }
         const amount = moneyVal(rec.amount, "amount", true);
         const odo = odoKm(rec.odometer, "odometer");
-        if (amount === undefined) { if (rec.amount === "" || rec.amount === undefined) fail("missing amount."); return; }
-        if (odo === undefined) return;
-        item = { id: uid(), vehicleId: rowVehicleId, date, title: text(rec.title, 120).trim(),
+        if (amount === undefined) { if (rec.amount === "" || rec.amount === undefined) fail("missing amount."); continue; }
+        if (odo === undefined) continue;
+        item = { id: uid(), vehicleId: rowVehicleId, date, title: text(csvUnguard(rec.title), 120).trim(),
           category: rec.category || "Other",
-          amount, odometerKm: odo, notes: text(rec.notes, 500) };
+          amount, odometerKm: odo, notes: text(csvUnguard(rec.notes), 500) };
       }
       const key = dupKey(item);
-      if (seenKeys.has(key)) { fail("duplicate of an existing or earlier row; skipped."); return; }
+      if (seenKeys.has(key)) { fail("duplicate of an existing or earlier row; skipped."); continue; }
       seenKeys.add(key);
       items.push(item);
-    });
+    }
+    if (scanned < records.length)
+      errors.push("Only " + MAX_ROWS + " valid rows were read; " +
+        (records.length - scanned) + " row(s) beyond that were not imported.");
     return { items, errors };
   }
 
@@ -545,10 +606,52 @@
     if (!collections.some((k) => Array.isArray(raw[k])) && !raw.settings)
       return { ok: false, reason: "That file does not look like a GarageForge backup. Nothing was changed." };
     const state = sanitizeState(raw);
-    const rawCount = raw.vehicles.length +
-      collections.reduce((a, k) => a + (Array.isArray(raw[k]) ? raw[k].length : 0), 0);
-    const kept = Object.values(stateCounts(state)).reduce((a, n) => a + n, 0);
-    return { ok: true, state, counts: stateCounts(state), dropped: Math.max(0, rawCount - kept),
+    const counts = stateCounts(state);
+    /* Honest import report: every entry sanitising cannot keep is counted
+       per collection, a collection of the wrong type counts as unreadable
+       instead of vanishing, and data GarageForge has no storage for
+       (unknown collections such as photos, or photo/attachment fields on
+       records) is reported as ignored -- never silently deleted. */
+    const droppedByCollection = {};
+    const unreadableCollections = [];
+    for (const k of ["vehicles", ...collections]) {
+      if (raw[k] !== undefined && !Array.isArray(raw[k])) {
+        unreadableCollections.push(k);
+        droppedByCollection[k] = 1;
+      } else {
+        droppedByCollection[k] =
+          Math.max(0, (Array.isArray(raw[k]) ? raw[k].length : 0) - counts[k]);
+      }
+    }
+    const knownKeys = new Set(["app", "exportedAt", "version", "settings",
+      "vehicles", "pro", "welcomeDismissed", ...collections]);
+    const ignoredCollections = [];
+    for (const k of Object.keys(raw)) {
+      if (knownKeys.has(k)) continue;
+      const v = raw[k];
+      const n = Array.isArray(v) ? v.length : (v === null || v === undefined ? 0 : 1);
+      if (n > 0) ignoredCollections.push({ key: k.slice(0, 40), count: n });
+    }
+    const photoKeys = ["photo", "photos", "image", "images", "avatar",
+      "attachment", "attachments"];
+    let ignoredPhotoFields = 0;
+    for (const k of ["vehicles", ...collections]) {
+      if (!Array.isArray(raw[k])) continue;
+      for (const rec of raw[k]) {
+        if (!rec || typeof rec !== "object") continue;
+        for (const pk of photoKeys) {
+          const v = rec[pk];
+          if (typeof v === "string" ? v.length > 0
+              : Array.isArray(v) ? v.length > 0
+              : v !== null && v !== undefined) ignoredPhotoFields++;
+        }
+      }
+    }
+    const dropped = Object.values(droppedByCollection).reduce((a, n) => a + n, 0);
+    const storedChars = serializedChars(state);
+    return { ok: true, state, counts, dropped, droppedByCollection,
+      unreadableCollections, ignoredCollections, ignoredPhotoFields,
+      storedChars, sizeWarning: storageSizeWarning(storedChars),
       exportedAt: isValidDate(parsed.exportedAt) ? parsed.exportedAt : "" };
   }
 
@@ -627,6 +730,9 @@
     scheduleStatus, documentStatus, collectReminders,
     vehicleStats, monthlySpend, categoryTotals, matchesQuery,
     csvEscape, toCsv, parseCsv, parseNumber, parseBool, importCsvRows, validateBackup, stateCounts,
+    LIMITS, wouldExceedCap, IMPORT_FILE_MAX_BYTES,
+    LARGE_STATE_WARN_CHARS, serializedChars, storageSizeWarning,
+    MAX_MONEY, MAX_ODO_KM, MAX_VOLUME_L,
     ENTITLEMENTS, validateLicenseKey, licenseChecksum, hasEntitlement, sampleState
   };
 });

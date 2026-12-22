@@ -3,9 +3,9 @@
    background fetch refreshes the cache so an updated deployment is picked
    up on the next launch instead of being pinned forever by cache-first. */
 "use strict";
-const CACHE = "garageforge-v5";
+const CACHE = "garageforge-v8";
 const CORE = ["./", "index.html", "style.css", "core.js", "guide.js", "app.js",
-  "manifest.webmanifest"];
+  "manifest.webmanifest", "locale-en.js"];
 const OPTIONAL = ["icon.svg", "icon-192.png", "icon-512.png",
   "icon-maskable-512.png", "apple-touch-icon.png", "favicon.ico"];
 self.addEventListener("install", (e) => {

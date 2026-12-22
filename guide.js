@@ -3,7 +3,7 @@
   "use strict";
   window.GarageGuide = [
     { title: "Back button and exiting", items: ["Back inside the app returns to the previous screen or closes the open dialog immediately. If a form has unsaved changes, or an operation is running, Back first asks whether to discard or keep editing. On the main (root) screen, the Android Back button and closing the desktop window ask Stay or Exit before the app closes, with a clear warning when unsaved work or a running operation would be lost."] },
-    { title: "Download", items: ["Current version: 1.0.4 (2026-12-17)", "Official downloads: GitHub Releases: https://github.com/ARJ-CODEX/garageforge/releases (tag v1.0.4)", "Version 1.0.4 is a native Android release by A.R.J. Download GarageForge-1.0.4-android.apk from the official GitHub Releases page above; it is signed with the A.R.J Android release key. There is no Web/PWA release.", "Verify before installing", "Download only from the official GitHub Releases page above. Verify the SHA-256 checksum of every downloaded asset against SHA256SUMS published with this release before installing; checksum verification does not replace code signing. No Pro checkout, sponsor link, crypto gateway, or wallet address is configured in this release, and no payment is taken in the app. The free version is complete. See CHANGELOG.md for version history and update notes. Back up or export your data before updating when the app provides an export option."] },
+    { title: "Download", items: ["Current version: 1.0.5 (2026-12-22)", "Official downloads: GitHub Releases: https://github.com/ARJ-CODEX/garageforge/releases (tag v1.0.5)", "Version 1.0.5 is a native Android release by A.R.J. Download GarageForge-1.0.5-android.apk from the official GitHub Releases page above; it is signed with the A.R.J Android release key. There is no Web/PWA release. The Windows installer and portable executable are built from the included Electron project; the 1.0.5 official download named here is the Android APK.", "Verify before installing", "Download only from the official GitHub Releases page above. Verify the SHA-256 checksum of every downloaded asset against SHA256SUMS published with this release before installing; checksum verification does not replace code signing. No Pro checkout, sponsor link, crypto gateway, or wallet address is configured in this release, and no payment is taken in the app. The free version is complete. See CHANGELOG.md for version history and update notes. Back up or export your data before updating when the app provides an export option."] },
     { title: "Getting started", items: [
       "GarageForge works fully offline. Your vehicles, fuel logs, services, documents and expenses are stored only on this device.",
       "On first run, sample data is shown so every screen makes sense. Keep it, remove it, or create your own vehicle from the welcome panel.",
@@ -40,14 +40,15 @@
     ]},
     { title: "Search and filters", items: [
       "Fuel, Service and Documents screens have search boxes. Every word you type must match, so 'brake 2026' narrows results quickly.",
-      "Filter by vehicle or category, and sort by date, odometer or cost where offered."
+      "Filter by vehicle or category. Lists are shown newest first."
     ]},
     { title: "Backup, import and export", items: [
       "Settings → Your data: export a full JSON backup, or CSV files for fuel, services and expenses. Keep backups somewhere safe; uninstalling the app can delete local data.",
       "Every import shows a preview first: valid rows, target vehicle, and every skipped line with its line number. Duplicate rows are skipped, and a vehicle column naming one of your vehicles files rows under that vehicle.",
-      "JSON restore only accepts a real GarageForge backup, downloads an auto-backup of your current data first, and can be undone. Deletes and imports can be undone from the message afterwards or from Settings.",
+      "On Android, exports open the system share sheet so you choose where the file goes; success is only reported after the file is handed off, and cancelling exports nothing. On desktop/web a save-file picker is used where available and cancelling exports nothing; where the browser cannot confirm a download, GarageForge says the download started instead of claiming it exported. CSV import accepts up to 100,000 valid rows and JSON backup files up to 64 MB.",
+      "JSON restore only accepts a real GarageForge backup, exports an auto-backup of your current data first (cancelling that export stops the restore; where the browser cannot confirm the auto-backup download, you are asked to check it saved before anything is replaced), and can be undone. Deletes and imports can be undone from the message afterwards or from Settings; undoing from Settings asks first because it also discards changes made since.",
       "CSV files use your current display units (km or miles, litres or gallons) and YYYY-MM-DD dates; comma, semicolon and tab separators are accepted. The export headers show the exact format expected on import.",
-      "If storage is full or unavailable, GarageForge warns you visibly and never claims a change was saved. Export a backup immediately."
+      "If storage is full or unavailable, GarageForge warns you visibly, rolls the change back, and never claims it was saved. Export a backup immediately."
     ]},
     { title: "Navigation and keyboard", items: [
       "Use the menu, the Back button, your device Back button, or the Escape key to leave a screen or dialog.",

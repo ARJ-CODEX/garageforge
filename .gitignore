@@ -4,4 +4,18 @@ mobile/www/
 mobile/android/
 desktop/dist/
 desktop/www/
+release/
 *.log
+*.apk
+*.aab
+*.exe
+# Signing material and secrets must never be committed.
+*.keystore
+*.jks
+*.p12
+*.pfx
+*.pem
+*.key
+.env
+.env.*
+!.env.example

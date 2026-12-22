@@ -4,6 +4,105 @@ Official downloads: https://github.com/ARJ-CODEX/garageforge/releases
 
 All notable changes to GarageForge. Author: A.R.J.
 
+## [1.0.5] - 2026-12-22
+
+- Save race: a double tap or keyboard repeat on Save, a confirm, or an
+  import preview can no longer run the action twice and duplicate a
+  record or import; closing dialogs ignore further activation, and a
+  save reads its bytes back so newer data from another tab is never
+  claimed as saved over. Validation and storage-full failures still
+  leave the form open for correction and retry.
+- Import honesty for large backups: the restore preview now breaks
+  dropped entries down per collection, names lists that could not be
+  read at all, and reports data GarageForge has no storage for (for
+  example photo collections or photo/attachment fields in a backup)
+  instead of silently discarding it. A backup or CSV import whose
+  stored size may exceed the device storage limit warns in the preview
+  before you confirm; if it does not fit, the import stops with your
+  current data unchanged and no records are deleted to make room. Only
+  one import file is read at a time, so concurrent large files cannot
+  spike memory or replace each other's preview.
+- Edit retry after a storage-full failure now really saves: editors
+  re-resolve the record being edited instead of writing to a detached
+  copy left by the rollback, which previously reported success while
+  losing the edit. Archive, mark-done and welcome choices also roll
+  back when their save fails, and a failed undo mirror no longer leaves
+  a stale snapshot to resurrect after reload.
+- Multi-tab and Back safety: data from another tab now waits while a
+  confirm dialog is open (a delete confirmation can no longer wipe
+  newer unseen data), Back/Escape cancels an open confirm instead of
+  stacking the exit dialog, the Capacitor Back button follows the same
+  Back law as the manual shell, and browser Back cannot change screens
+  under a dialog or discard unapplied settings. A confirm that cannot
+  be shown because another dialog is open now says so instead of
+  silently dropping the action (including a restore).
+- Corrupt-data recovery: saved entries that cannot be read are counted
+  and the original data is preserved with a download warning instead of
+  being dropped silently on the next save; unreadable data from another
+  tab no longer blocks every later save after its preserved copy is
+  downloaded.
+- CSV round-trip and caps: vehicles whose names start with `=`, `@`,
+  `-` or `+` now match themselves on re-import, invalid or duplicate
+  rows no longer eat the 100,000-row import slots, unread rows past the
+  cap are counted in the preview, and
+  an import that would pass a record limit says so in the preview
+  instead of offering an Import button that then refuses.
+- Vehicle form now includes the VIN and purchase date/price fields the
+  guide describes; schedule/document warn values and negative distance
+  intervals are rejected with an explanation instead of being silently
+  clamped. Android export cache copies are kept for a day so a share
+  recipient can still read them, and large web downloads get longer
+  before their temporary URL is revoked.
+
+- Export/import ceilings now match: CSV import accepts 100,000 rows (the
+  export ceiling, previously truncated at 20,000), JSON backups are
+  exported compactly and imports accept up to 64 MB, so GarageForge can
+  restore its own largest backup. Sanitising cleans and de-duplicates
+  before applying record caps, so invalid entries no longer eat cap slots
+  and drop valid records.
+- Honest export completion on desktop/web: the save-file picker confirms
+  the write and cancelling exports nothing; where a browser cannot
+  confirm a blob download, the app says the download started and a JSON
+  restore asks you to confirm the auto-backup saved before replacing
+  data. A restore also stops if another tab changed data during the
+  auto-backup export.
+- Storage-full and multi-tab safety: form saves, deletes, imports and
+  restores roll back on a quota failure instead of diverging from stored
+  data, success is only announced after a confirmed save, an undo
+  snapshot never overwrites newer data from another tab, undo asks first
+  when interim edits would be discarded, and unreadable data that could
+  not be copied to the recovery key is never overwritten before you
+  download the preserved copy.
+- Forms reject out-of-range values that sanitising would have dropped or
+  clamped on reload, and entries belonging to an archived vehicle keep
+  that vehicle when edited instead of being orphaned. CSV rows naming a
+  vehicle shared by two vehicles are reported instead of filed under the
+  first match, and the spreadsheet formula guard round-trips cleanly.
+- Packaging/CI: `locale-en.js` is now staged into the Android and Windows
+  builds and the offline cache (it was loaded by `index.html` but missing
+  from both packages), the Android CI build stamps versionName/versionCode
+  from `mobile/package.json`, no longer masks an unsigned release build
+  with `|| true`, and tag builds run the unit tests first.
+
+- Android export: backup and CSV exports now write through Capacitor
+  Filesystem and open the system share sheet (`files:[uri]`), because the
+  Android WebView ignores blob download links and previously saved nothing
+  while reporting success. Success is only reported after the file is
+  handed off; cancelling or failing exports nothing, removes the temporary
+  cache copy, and stops a JSON restore before it replaces any data when its
+  auto-backup export is cancelled. Web and desktop downloads are unchanged.
+- Dialogs: every modal and confirm now traps keyboard focus, makes the
+  background inert, and locks page scroll; Escape cancels the top confirm
+  instead of stacking another discard dialog, and confirm dialogs never
+  stack. Undo from Settings asks first, because it also discards changes
+  made since the snapshot.
+- Record limits (200 vehicles; 100,000 fuel/service/expense records; 5,000
+  schedules/documents) are now enforced when adding or importing, instead
+  of records past the limit vanishing silently on the next launch.
+- Reproducible builds: `package-lock.json` committed for the root, mobile
+  and desktop packages, CI installs with `npm ci`, and `.gitignore` covers
+  signing material and secrets without hiding lockfiles.
+
 ## [1.0.4] - 2026-12-17
 
 - Back law: Back on the main screen and closing the desktop window now ask Stay or Exit first, with a clear warning when unsaved work or a running operation would be lost. Internal Back stays immediate unless a form has unsaved changes.

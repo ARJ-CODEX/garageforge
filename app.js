@@ -52,6 +52,8 @@
   const PREV_KEY = KEY + ".prev";
   let state, storageOk = true, loadWarning = "";
   let preservedRaw = ""; // unreadable saved bytes, downloadable for recovery
+  let preservedSafe = false; // true once a copy exists outside KEY (recovery key or download)
+  let lastSaveFailure = ""; // "external" | "quota" | "preserved" | "" for rollback decisions
   let lastKnownRaw = null; // exact stored bytes this tab last read or wrote
   let pendingExternalRaw; // newer data from another tab, held while a form is open
   let undoSnapshot = null; // {label, state} in memory; mirrored to PREV_KEY when storage allows
@@ -59,7 +61,26 @@
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) ||
         !Array.isArray(parsed.vehicles)) throw new Error("bad shape");
-    return C.sanitizeState(parsed);
+    const clean = C.sanitizeState(parsed);
+    /* Entries sanitising had to drop (invalid, duplicate, unknown vehicle,
+       a collection of the wrong type) must never vanish silently: callers
+       preserve the original bytes and warn before any save overwrites. */
+    let dropped = 0;
+    for (const key of ["vehicles", "fuel", "services", "schedules", "documents", "expenses"]) {
+      if (parsed[key] === undefined) continue;
+      if (!Array.isArray(parsed[key])) dropped++;
+      else dropped += Math.max(0, parsed[key].length - clean[key].length);
+    }
+    return { state: clean, dropped };
+  }
+  function preserveUnreadable(raw, message) {
+    preservedRaw = raw; preservedSafe = false;
+    try { localStorage.setItem(KEY + ".unreadable", raw); preservedSafe = true; }
+    catch (e) { /* download of the in-memory copy is then required */ }
+    loadWarning = message + (preservedSafe
+      ? " The original data was preserved on this device; download the preserved copy before making changes."
+      : " It could not be preserved on this device; download the preserved copy before making changes.");
+    storageOk = preservedSafe; // a successful recovery copy proves storage writes work
   }
   function load() {
     let raw = null;
@@ -67,43 +88,74 @@
     lastKnownRaw = raw;
     if (!raw) { state = C.sampleState(today()); if (storageOk) save(); return; }
     try {
-      state = parseStored(raw);
+      const parsed = parseStored(raw);
+      state = parsed.state;
+      if (parsed.dropped)
+        preserveUnreadable(raw, parsed.dropped + " saved entr" +
+          (parsed.dropped === 1 ? "y" : "ies") +
+          " could not be read and were left out; everything readable is shown.");
     } catch (e) {
       /* Never silently overwrite unreadable data with samples: keep the raw
          bytes under a recovery key first, then warn visibly. */
       storageOk = false;
-      preservedRaw = raw;
-      loadWarning = "Your saved GarageForge data could not be read, so sample data is shown instead. " +
-        "The unreadable data was preserved on this device; download the preserved copy before making changes.";
-      try { localStorage.setItem(KEY + ".unreadable", raw); }
-      catch (e2) { loadWarning += " It could not be preserved (storage unavailable)."; }
+      preserveUnreadable(raw,
+        "Your saved GarageForge data could not be read, so sample data is shown instead.");
       state = C.sampleState(today());
     }
     try {
       const prev = localStorage.getItem(PREV_KEY);
-      if (prev) { const p = JSON.parse(prev); if (p && p.state) undoSnapshot = { label: p.label || "last change", state: C.sanitizeState(p.state) }; }
+      if (prev) { const p = JSON.parse(prev);
+        /* A corrupt undo mirror must never become an empty-state wipe. */
+        if (p && p.state && Array.isArray(p.state.vehicles))
+          undoSnapshot = { label: p.label || "last change", state: C.sanitizeState(p.state) }; }
     } catch (e) { /* undo mirror is best-effort */ }
   }
   /* Multi-tab safety: another tab's newer data must never be silently
      overwritten by this tab's stale copy. The storage event syncs this tab
      (deferred while a form is open), and save() re-checks as a backstop. */
   function applyExternal(raw) {
+    if (raw === lastKnownRaw) { pendingExternalRaw = undefined; return true; }
+    /* Never swap state under an open form: the form holds references into
+       the old state and its save would overwrite the newer data. Defer
+       until the form closes (closeModal re-applies). */
+    if ((typeof modalState !== "undefined" && modalState) ||
+        (typeof confirmState !== "undefined" && confirmState)) {
+      /* Also defer under a confirm dialog: swapping state beneath it let
+         e.g. a "Delete all data" confirm wipe the other tab's newer data
+         the user had not seen when they opened the dialog. */
+      pendingExternalRaw = raw;
+      return false;
+    }
     pendingExternalRaw = undefined;
-    if (raw === lastKnownRaw) return true;
+    /* The undo snapshot predates the other tab's data; restoring it would
+       silently overwrite that newer data. */
+    undoSnapshot = null;
     if (!raw) {
       state = C.sanitizeState({}); state.welcomeDismissed = true;
       lastKnownRaw = null; activeVehicleId = "";
+      if (!preservedRaw || preservedSafe) { preservedRaw = ""; loadWarning = ""; }
     } else {
-      try { state = parseStored(raw); }
+      let parsed;
+      try { parsed = parseStored(raw); }
       catch (e) {
-        preservedRaw = raw; storageOk = false;
-        try { localStorage.setItem(KEY + ".unreadable", raw); } catch (ignored) {}
-        loadWarning = "Data saved by another tab could not be read and was " +
-          "preserved unchanged. Download the preserved copy before editing.";
+        /* Record the corrupt bytes as last-known: otherwise every later
+           save re-detected them as "external" and refused forever, even
+           after the preserved copy was downloaded. The preserved-copy
+           gate in save() still blocks overwriting until it is safe. */
+        lastKnownRaw = raw;
+        preserveUnreadable(raw, "Data saved by another tab could not be read.");
         render();
+        toast("Data from another tab could not be read and was preserved " +
+          "unchanged. Download the preserved copy before editing.", "error");
         return false;
       }
+      state = parsed.state;
       lastKnownRaw = raw;
+      if (parsed.dropped)
+        preserveUnreadable(raw, parsed.dropped + " entr" +
+          (parsed.dropped === 1 ? "y" : "ies") +
+          " saved by another tab could not be read and were left out.");
+      else if (!preservedRaw || preservedSafe) { preservedRaw = ""; loadWarning = ""; }
       if (!vehicleById(activeVehicleId))
         activeVehicleId = (state.vehicles.find((v) => !v.archived) ||
           state.vehicles[0] || {}).id || "";
@@ -115,10 +167,11 @@
   }
   window.addEventListener("storage", (e) => {
     if (e.key !== KEY || e.newValue === lastKnownRaw) return;
-    if (typeof modalState !== "undefined" && modalState) {
+    if ((typeof modalState !== "undefined" && modalState) ||
+        (typeof confirmState !== "undefined" && confirmState)) {
       pendingExternalRaw = e.newValue;
       toast("GarageForge data changed in another tab. Finish or close this " +
-        "form; the newer data will then be reloaded here.", "error");
+        "dialog; the newer data will then be reloaded here.", "error");
       return;
     }
     applyExternal(e.newValue);
@@ -126,11 +179,25 @@
   /* Returns true only when the data actually reached storage, so callers
      never announce success over a quota failure. */
   function save() {
+    lastSaveFailure = "";
+    /* Unreadable original bytes that could not be copied anywhere yet
+       must not be overwritten by the sample/edit state. */
+    if (preservedRaw && !preservedSafe) {
+      let cur = null;
+      try { cur = localStorage.getItem(KEY); } catch (e) { /* fall through */ }
+      if (cur === preservedRaw) {
+        lastSaveFailure = "preserved";
+        toast("Not saved: download the preserved copy of your unreadable " +
+          "data first, so it is not overwritten.", "error");
+        return false;
+      }
+    }
     const serialized = JSON.stringify(state);
     let current;
     try { current = localStorage.getItem(KEY); }
     catch (e) { current = lastKnownRaw; }
     if (current !== lastKnownRaw && current !== serialized) {
+      lastSaveFailure = "external";
       if (applyExternal(current))
         toast("Not saved: GarageForge data changed in another tab, so the " +
           "newer data was reloaded here. Please repeat your change.", "error");
@@ -138,6 +205,18 @@
     }
     try {
       localStorage.setItem(KEY, serialized);
+      /* Read back before claiming success: if another tab wrote newer
+         data in the check-then-write window, its bytes win and this
+         save must not announce success over them. */
+      let written = serialized;
+      try { written = localStorage.getItem(KEY); } catch (ignored) {}
+      if (written !== serialized) {
+        lastSaveFailure = "external";
+        if (applyExternal(written))
+          toast("Not saved: GarageForge data changed in another tab, so the " +
+            "newer data was reloaded here. Please repeat your change.", "error");
+        return false;
+      }
       lastKnownRaw = serialized;
       storageOk = true;
       return true;
@@ -155,6 +234,7 @@
         }
       } catch (e2) { /* fall through to the warning */ }
       storageOk = false;
+      lastSaveFailure = "quota";
       toast("Storage is full or unavailable — this change is NOT saved. Export a backup from Settings now.", "error");
       return false;
     }
@@ -169,10 +249,35 @@
          push the main save over quota: keep big snapshots memory-only. */
       if (serialized.length < 1500000) localStorage.setItem(PREV_KEY, serialized);
       else localStorage.removeItem(PREV_KEY);
-    } catch (e) { /* memory-only undo for this session */ }
+    } catch (e) {
+      /* A failed mirror must not leave an older snapshot in storage to be
+         resurrected as "undo" after a reload. */
+      try { localStorage.removeItem(PREV_KEY); } catch (ignored) {}
+    }
   }
-  function restoreUndo() {
+  /* After a quota-failed destructive/import action, restore the snapshot
+     so in-memory state matches storage again. External (multi-tab)
+     failures already reloaded the newer data and must not roll back. */
+  function rollbackToSnapshot(beforeActive) {
+    if (!undoSnapshot) return false;
+    state = C.sanitizeState(undoSnapshot.state);
+    if (beforeActive !== undefined) activeVehicleId = beforeActive;
+    undoSnapshot = null;
+    try { localStorage.removeItem(PREV_KEY); } catch (e) {}
+    return true;
+  }
+  function restoreUndo(confirmFirst) {
     if (!undoSnapshot) { toast("Nothing to undo.", "error"); return; }
+    if (confirmFirst) {
+      /* Settings undo can run long after the snapshot: replacing the whole
+         state would also discard every edit made since. Say so first.
+         The immediate toast Undo stays one-tap. */
+      confirmDialog("Undo: " + undoSnapshot.label + "?",
+        "This restores the data from before that change and replaces everything " +
+        "currently in GarageForge, including any changes you made afterwards.",
+        "Restore previous data", () => restoreUndo(false), "Keep current data");
+      return;
+    }
     const label = undoSnapshot.label;
     state = C.sanitizeState(undoSnapshot.state);
     activeVehicleId = (state.vehicles.find((v) => !v.archived) || state.vehicles[0] || {}).id || "";
@@ -180,12 +285,25 @@
       undoSnapshot = null;
       try { localStorage.removeItem(PREV_KEY); } catch (e) {}
       toast("Undone: " + label + ".");
+    } else if (lastSaveFailure === "external") {
+      /* Newer data from another tab won; the stale snapshot must not be
+         retried over it later. */
+      undoSnapshot = null;
     }
-    /* On a failed save the undo snapshot is kept, so Undo in Settings can
-       be retried after freeing space instead of being lost. */
+    /* On a quota-failed save the undo snapshot is kept, so Undo in
+       Settings can be retried after freeing space instead of being lost. */
     render();
   }
-  const undoAction = () => ({ label: "Undo", onClick: restoreUndo });
+  const undoAction = () => {
+    /* Fingerprint the state right after the undone action: if the user
+       made further edits before tapping Undo, ask first instead of
+       silently discarding those interim edits. */
+    const after = JSON.stringify(state);
+    return { label: "Undo", onClick: () => {
+      if (undoSnapshot && JSON.stringify(state) !== after) restoreUndo(true);
+      else restoreUndo(false);
+    } };
+  };
   load();
 
   let view = "dashboard";
@@ -261,13 +379,54 @@
     const prev = historyStack.pop();
     if (prev) { view = prev; render(); }
   }
-  window.addEventListener("popstate", () => { goBack(); });
+  window.addEventListener("popstate", () => {
+    if (window.__arjAllowPopstate) { window.__arjAllowPopstate = false; goBack(); return; }
+    /* Browser Back must not change the screen under an open dialog or
+       discard unapplied settings: restore the history entry and let the
+       Back law handle the dialog/dirty state instead. */
+    if ((typeof modalState !== "undefined" && modalState) ||
+        (typeof confirmState !== "undefined" && confirmState) ||
+        (window.__arjSettingsDirty && window.__arjSettingsDirty())) {
+      try { history.pushState({ view }, ""); } catch (e) {}
+      if (window.__arjBack) window.__arjBack();
+      else if (typeof modalState !== "undefined" && modalState) modalState.requestClose();
+      return;
+    }
+    goBack();
+  });
 
   /* ---------- modal framework (unsaved confirm only on data loss) ---------- */
   let modalState = null;
+  let confirmState = null; // at most one confirm dialog, ever
+  /* Every modal/confirm makes the background inert and locks page scroll
+     until the last dialog closes. */
+  function syncModalChrome() {
+    const anyOpen = !!(modalState || confirmState);
+    const app = $("#app");
+    if (app) app.inert = anyOpen;
+    if (document.body && document.body.style)
+      document.body.style.overflow = anyOpen ? "hidden" : "";
+  }
+  function trapTab(modal, e) {
+    const focusable = [...modal.querySelectorAll(
+      "button:not([disabled]),input:not([disabled]),select:not([disabled])," +
+      "textarea:not([disabled]),a[href],[tabindex]:not([tabindex='-1'])")];
+    if (!focusable.length) { e.preventDefault(); return; }
+    const first = focusable[0], last = focusable[focusable.length - 1];
+    if (e.shiftKey && (document.activeElement === first || !modal.contains(document.activeElement))) {
+      e.preventDefault(); last.focus();
+    } else if (!e.shiftKey && (document.activeElement === last || !modal.contains(document.activeElement))) {
+      e.preventDefault(); first.focus();
+    }
+  }
   function closeBackdrop(backdrop, instant) {
     if (!backdrop || backdrop.dataset.closing) return;
     backdrop.dataset.closing = "1";
+    /* A closing dialog must not accept another activation (keyboard
+       repeat / double tap during the exit animation re-ran Save and
+       duplicated the record). Pointer events were already off in CSS;
+       inert also blocks keyboard focus/activation. */
+    backdrop.inert = true;
     if (instant || reducedMotion()) { backdrop.remove(); return; }
     backdrop.classList.add("closing");
     backdrop.setAttribute("aria-hidden", "true");
@@ -286,7 +445,8 @@
     modal.append(head, body);
     backdrop.append(modal);
     $("#modalRoot").append(backdrop);
-    modalState = { backdrop, dirty: false, onClose: null, returnFocus: document.activeElement };
+    modalState = { backdrop, modal, dirty: false, onClose: null, returnFocus: document.activeElement };
+    syncModalChrome();
     const requestClose = () => {
       if (modalState && modalState.dirty) {
         confirmDialog("Discard unsaved changes?", "You have unsaved changes in this form. Close without saving?",
@@ -311,6 +471,7 @@
         setTimeout(() => applyExternal(raw), 0);
       }
       const done = modalState; modalState = null;
+      syncModalChrome();
       closeBackdrop(done.backdrop, instant);
       if (!instant && done.returnFocus && done.returnFocus.isConnected &&
           typeof done.returnFocus.focus === "function") done.returnFocus.focus({ preventScroll: true });
@@ -318,12 +479,27 @@
     if (!instant) renderNav();
   }
   document.addEventListener("keydown", (e) => {
+    /* The top dialog owns the keyboard: Escape cancels a confirm instead
+       of re-asking the dirty form underneath it (which stacked a second
+       discard dialog on every Escape press). */
     if (e.key === "Escape") {
-      if (modalState) modalState.requestClose();
+      if (confirmState) confirmState.cancel();
+      else if (modalState) modalState.requestClose();
+      else if (window.__arjSettingsDirty && window.__arjSettingsDirty() && window.__arjBack)
+        window.__arjBack();
       else if (historyStack.length) goBack();
+    } else if (e.key === "Tab") {
+      if (confirmState) trapTab(confirmState.modal, e);
+      else if (modalState) trapTab(modalState.modal, e);
     }
   });
   function confirmDialog(title, message, confirmLabel, onConfirm, cancelLabel) {
+    if (confirmState) {
+      /* Never stack, but never silently drop the action either: return
+         false so an async caller (e.g. restore after its auto-backup)
+         can tell the user its confirm never appeared. */
+      return false;
+    }
     const prev = modalState;
     const backdrop = el("div", "modal-backdrop");
     const modal = el("div", "modal modal-confirm");
@@ -335,15 +511,33 @@
     actions.append(cancel, ok); modal.append(actions); backdrop.append(modal);
     $("#modalRoot").append(backdrop);
     const returnFocus = document.activeElement;
+    let settled = false; // one activation only: a double tap must not confirm twice
     const cleanup = (restore) => {
+      if (settled) return false;
+      settled = true;
+      ok.disabled = true; cancel.disabled = true;
+      if (confirmState && confirmState.backdrop === backdrop) confirmState = null;
+      if (pendingExternalRaw !== undefined && !modalState) {
+        const raw = pendingExternalRaw;
+        setTimeout(() => applyExternal(raw), 0);
+      }
+      syncModalChrome();
       closeBackdrop(backdrop, false);
       if (restore && returnFocus && returnFocus.isConnected && typeof returnFocus.focus === "function")
         returnFocus.focus({ preventScroll: true });
+      return true;
     };
+    confirmState = { backdrop, modal, cancel: () => cleanup(true) };
+    syncModalChrome();
     cancel.addEventListener("click", () => cleanup(true));
     backdrop.addEventListener("mousedown", (e) => { if (e.target === backdrop) cleanup(true); });
-    ok.addEventListener("click", () => { cleanup(false); if (prev && modalState === prev) closeModal(); onConfirm(); });
+    ok.addEventListener("click", () => {
+      if (!cleanup(false)) return; // already settled: never confirm twice
+      if (prev && modalState === prev) closeModal();
+      onConfirm();
+    });
     cancel.focus();
+    return true;
   }
 
   /* ---------- form helpers ---------- */
@@ -389,10 +583,25 @@
     body.addEventListener("input", api.markDirty);
     body.addEventListener("change", api.markDirty);
     cancel.addEventListener("click", () => modalState && modalState.requestClose());
+    let saveSettled = false;
     saveBtn.addEventListener("click", () => {
-      const problem = onSave();
-      if (problem) {
-        error.textContent = problem;
+      /* Save race: a double tap / keyboard repeat during the close
+         animation re-ran onSave and pushed a duplicate record. Latch
+         on first activation; release only when the form stays open
+         for correction/retry (validation or storage failure). */
+      if (saveSettled) return;
+      saveSettled = true;
+      saveBtn.disabled = true;
+      /* Snapshot first: on a quota failure the mutation is rolled back
+         and the form stays open, instead of closing over unsaved data
+         that would vanish on reload. Success is only announced after
+         save() confirms the data reached storage. */
+      const before = JSON.stringify(state);
+      const beforeActive = activeVehicleId;
+      const result = onSave();
+      if (typeof result === "string") {
+        saveSettled = false; saveBtn.disabled = false;
+        error.textContent = result;
         error.classList.add("show");
         animateEl(error, [{ opacity: 0, transform: "translateY(-4px)" }, { opacity: 1, transform: "none" }]);
         animateEl(saveBtn, [
@@ -401,13 +610,39 @@
         ], { duration: 280 });
         return;
       }
-      saveBtn.classList.add("is-success");
-      api.close(); save(); render();
+      if (save()) {
+        saveBtn.classList.add("is-success");
+        api.close(); render();
+        if (result && result.saved) toast(result.saved);
+      } else if (lastSaveFailure === "external") {
+        /* Newer data from another tab is being reloaded; close so the
+           deferred external state can apply. The change was not saved
+           and save() already said so. */
+        api.close(); render();
+      } else {
+        saveSettled = false; saveBtn.disabled = false;
+        state = JSON.parse(before);
+        activeVehicleId = beforeActive;
+        error.textContent = lastSaveFailure === "preserved"
+          ? "Not saved: download the preserved copy of your unreadable data first " +
+            "(see the storage warning), then save again. Your entries are still in this form."
+          : "Not saved: storage is full or unavailable. " +
+            "Your entries are still in this form; export a backup from Settings, then save again.";
+        error.classList.add("show");
+        renderNav();
+      }
     });
     return grid;
   }
   const numVal = (input) => C.parseNumber(input.value);
-  function vehicleOptions() { return state.vehicles.filter((v) => !v.archived).map((v) => [v.id, v.name]); }
+  function vehicleOptions(currentId) {
+    /* Include the entry's own vehicle even when archived (or the active
+       vehicle when archived): a select whose value matches no option
+       reads back as "", which would orphan the entry on save. */
+    return state.vehicles
+      .filter((v) => !v.archived || v.id === currentId || v.id === activeVehicleId)
+      .map((v) => [v.id, v.name + (v.archived ? " (archived)" : "")]);
+  }
   function bumpOdometer(vehicleId, km) {
     const v = vehicleById(vehicleId);
     if (v && km !== null && km > v.currentOdometerKm) v.currentOdometerKm = km;
@@ -426,6 +661,9 @@
       const odo = numInput(existing ? round1(C.kmToDist(v.currentOdometerKm, S().distanceUnit)) : "", "any");
       const initial = numInput(existing ? round1(C.kmToDist(v.initialOdometerKm, S().distanceUnit)) : "", "any");
       const tank = numInput(v.tankCapacityL ? round2(C.litresToVol(v.tankCapacityL, S().volumeUnit)) : "", "any");
+      const vin = textInput(v.vin, { maxLength: 32 });
+      const purchaseDate = dateInput(v.purchaseDate || "");
+      const purchasePrice = numInput(v.purchasePrice ?? "", "any");
       const notes = textInput(v.notes, { maxLength: 1000 });
       const grid = formShell(body, api, existing ? "Save vehicle" : "Create vehicle", () => {
         if (!name.value.trim()) return "Give the vehicle a name.";
@@ -438,20 +676,37 @@
         if (yearVal !== null && (yearVal < 1900 || yearVal > 2100)) return "Year must be between 1900 and 2100.";
         const tankVal = tank.value === "" ? null : numVal(tank);
         if (tankVal !== null && tankVal <= 0) return "Tank capacity must be more than 0.";
+        if (C.distToKm(odoVal, S().distanceUnit) > C.MAX_ODO_KM ||
+            C.distToKm(initVal, S().distanceUnit) > C.MAX_ODO_KM)
+          return "Odometer is implausibly large.";
+        if (tankVal !== null && C.volToLitres(tankVal, S().volumeUnit) > C.MAX_VOLUME_L)
+          return "Tank capacity is implausibly large.";
+        if (yearVal !== null && !Number.isInteger(yearVal)) return "Year must be a whole number.";
+        if (purchaseDate.value && !C.isValidDate(purchaseDate.value)) return "Purchase date is not valid.";
+        const priceVal = purchasePrice.value === "" ? null : numVal(purchasePrice);
+        if (priceVal !== null && (priceVal < 0 || priceVal > C.MAX_MONEY))
+          return "Purchase price must be 0 or more and not implausibly large.";
+        /* Re-resolve the edited record in current state: after a
+           quota-failed save the form stays open but state was rolled back
+           to a clone, so the captured object is detached and assigning to
+           it would report success while losing the edit. */
+        const target = existing ? state.vehicles.find((x) => x.id === existing.id) : null;
+        if (existing && !target) return "This vehicle no longer exists. Close this form and try again.";
         const data = {
           id: existing ? existing.id : C.uid(), name: name.value.trim(), make: make.value.trim(),
-          model: model.value.trim(), year: yearVal, plate: plate.value.trim(), vin: v.vin || "",
+          model: model.value.trim(), year: yearVal, plate: plate.value.trim(), vin: vin.value.trim(),
           fuelType: fuelType.value,
           currentOdometerKm: C.distToKm(odoVal, S().distanceUnit),
           initialOdometerKm: C.distToKm(initVal, S().distanceUnit),
           tankCapacityL: tankVal === null ? null : C.volToLitres(tankVal, S().volumeUnit),
-          purchaseDate: v.purchaseDate || "", purchasePrice: v.purchasePrice ?? null,
-          notes: notes.value.trim(), archived: v.archived === true, sample: false
+          purchaseDate: purchaseDate.value, purchasePrice: priceVal,
+          notes: notes.value.trim(), archived: target ? target.archived === true : false, sample: false
         };
-        if (existing) Object.assign(existing, data);
+        if (target) Object.assign(target, data);
+        else if (C.wouldExceedCap("vehicles", state.vehicles.length, 1))
+          return "GarageForge holds up to " + C.LIMITS.vehicles + " vehicles. Delete one before adding another.";
         else { state.vehicles.push(data); activeVehicleId = data.id; state.welcomeDismissed = true; }
-        toast(existing ? "Vehicle saved." : "Vehicle created. Add your first fuel fill-up next.");
-        return null;
+        return { saved: existing ? "Vehicle saved." : "Vehicle created. Add your first fuel fill-up next." };
       });
       grid.append(
         field("Vehicle name *", name, "Only a name is required.", true),
@@ -461,6 +716,9 @@
         field("Current odometer (" + C.distLabel(S().distanceUnit) + ")", odo),
         field("Odometer when tracking started (" + C.distLabel(S().distanceUnit) + ")", initial, "Used for cost per distance. Leave blank to use the current reading."),
         field("Tank capacity (" + C.volLabel(S().volumeUnit) + ")", tank),
+        field("VIN", vin),
+        field("Purchase date", purchaseDate),
+        field("Purchase price (" + S().currency + ")", purchasePrice),
         field("Notes", notes, "", true)
       );
     });
@@ -480,7 +738,7 @@
     if (needVehicle()) return;
     openModal(existing ? "Edit fill-up" : "Add fill-up", (body, api) => {
       const f = existing || {};
-      const vehicle = selectInput(vehicleOptions(), f.vehicleId || activeVehicleId);
+      const vehicle = selectInput(vehicleOptions(f.vehicleId), f.vehicleId || activeVehicleId);
       const date = dateInput(f.date || today());
       const av = activeVehicle();
       const odo = numInput(existing ? round1(C.kmToDist(f.odometerKm, S().distanceUnit))
@@ -505,6 +763,9 @@
         if (volVal === null || volVal <= 0) return "Volume must be more than 0.";
         const totalVal = total.value === "" ? null : numVal(total);
         if (totalVal !== null && totalVal < 0) return "Total cost cannot be negative.";
+        if (C.distToKm(odoVal, S().distanceUnit) > C.MAX_ODO_KM) return "Odometer is implausibly large.";
+        if (C.volToLitres(volVal, S().volumeUnit) > C.MAX_VOLUME_L) return "Volume is implausibly large.";
+        if (totalVal !== null && totalVal > C.MAX_MONEY) return "Total cost is implausibly large.";
         const data = {
           id: existing ? existing.id : C.uid(), vehicleId: vehicle.value, date: date.value,
           odometerKm: C.distToKm(odoVal, S().distanceUnit),
@@ -512,10 +773,13 @@
           fullTank: full.input.checked, missedPrevious: missed.input.checked,
           station: station.value.trim(), notes: notes.value.trim(), sample: false
         };
-        if (existing) Object.assign(existing, data); else state.fuel.push(data);
+        const target = existing ? state.fuel.find((x) => x.id === existing.id) : null;
+        if (existing && !target) return "This fill-up no longer exists. Close this form and try again.";
+        if (!existing && C.wouldExceedCap("fuel", state.fuel.length, 1))
+          return "GarageForge holds up to " + C.LIMITS.fuel.toLocaleString("en-US") + " fill-up records. Export a backup and remove old records before adding more.";
+        if (target) Object.assign(target, data); else state.fuel.push(data);
         bumpOdometer(data.vehicleId, data.odometerKm);
-        toast("Fill-up saved.");
-        return null;
+        return { saved: "Fill-up saved." };
       });
       grid.append(
         field("Vehicle", vehicle), field("Date *", date),
@@ -533,7 +797,7 @@
     if (needVehicle()) return;
     openModal(existing ? "Edit service entry" : "Add service or repair", (body, api) => {
       const s = existing || {};
-      const vehicle = selectInput(vehicleOptions(), s.vehicleId || activeVehicleId);
+      const vehicle = selectInput(vehicleOptions(s.vehicleId), s.vehicleId || activeVehicleId);
       const title = textInput(s.title, { maxLength: 120, placeholder: "e.g. Oil and filter change" });
       const category = selectInput(C.SERVICE_CATEGORIES.map((x) => [x, x]), s.category || "Oil and filters");
       const date = dateInput(s.date || today());
@@ -553,6 +817,11 @@
         if (nextDate.value && !C.isValidDate(nextDate.value)) return "Next-due date is not valid.";
         const nextOdoVal = nextOdo.value === "" ? null : numVal(nextOdo);
         if (nextOdoVal !== null && nextOdoVal < 0) return "Next-due odometer cannot be negative.";
+        if (costVal > C.MAX_MONEY) return "Cost is implausibly large.";
+        if (odoVal !== null && C.distToKm(odoVal, S().distanceUnit) > C.MAX_ODO_KM)
+          return "Odometer is implausibly large.";
+        if (nextOdoVal !== null && C.distToKm(nextOdoVal, S().distanceUnit) > C.MAX_ODO_KM)
+          return "Next-due odometer is implausibly large.";
         const data = {
           id: existing ? existing.id : C.uid(), vehicleId: vehicle.value, title: title.value.trim(),
           category: category.value, date: date.value,
@@ -562,10 +831,13 @@
           nextOdometerKm: nextOdoVal === null ? null : C.distToKm(nextOdoVal, S().distanceUnit),
           notes: notes.value.trim(), sample: false
         };
-        if (existing) Object.assign(existing, data); else state.services.push(data);
+        const target = existing ? state.services.find((x) => x.id === existing.id) : null;
+        if (existing && !target) return "This service entry no longer exists. Close this form and try again.";
+        if (!existing && C.wouldExceedCap("services", state.services.length, 1))
+          return "GarageForge holds up to " + C.LIMITS.services.toLocaleString("en-US") + " service entry records. Export a backup and remove old records before adding more.";
+        if (target) Object.assign(target, data); else state.services.push(data);
         bumpOdometer(data.vehicleId, data.odometerKm);
-        toast("Service entry saved.");
-        return null;
+        return { saved: "Service entry saved." };
       });
       grid.append(
         field("Title *", title, "", true), field("Vehicle", vehicle), field("Category", category),
@@ -582,7 +854,7 @@
     if (needVehicle()) return;
     openModal(existing ? "Edit expense" : "Add expense", (body, api) => {
       const e = existing || {};
-      const vehicle = selectInput(vehicleOptions(), e.vehicleId || activeVehicleId);
+      const vehicle = selectInput(vehicleOptions(e.vehicleId), e.vehicleId || activeVehicleId);
       const title = textInput(e.title, { maxLength: 120, placeholder: "e.g. City parking" });
       const category = selectInput(C.EXPENSE_CATEGORIES.map((x) => [x, x]), e.category || "Parking");
       const date = dateInput(e.date || today());
@@ -593,12 +865,17 @@
         if (!C.isValidDate(date.value)) return "Enter a valid date.";
         const amt = numVal(amount);
         if (amt === null || amt < 0) return "Amount must be 0 or more.";
+        if (amt > C.MAX_MONEY) return "Amount is implausibly large.";
+        const target = existing ? state.expenses.find((x) => x.id === existing.id) : null;
+        if (existing && !target) return "This expense no longer exists. Close this form and try again.";
         const data = { id: existing ? existing.id : C.uid(), vehicleId: vehicle.value,
           title: title.value.trim(), category: category.value, date: date.value,
-          amount: amt, odometerKm: e.odometerKm ?? null, notes: notes.value.trim(), sample: false };
-        if (existing) Object.assign(existing, data); else state.expenses.push(data);
-        toast("Expense saved.");
-        return null;
+          amount: amt, odometerKm: target ? target.odometerKm ?? null : null,
+          notes: notes.value.trim(), sample: false };
+        if (!existing && C.wouldExceedCap("expenses", state.expenses.length, 1))
+          return "GarageForge holds up to " + C.LIMITS.expenses.toLocaleString("en-US") + " expense records. Export a backup and remove old records before adding more.";
+        if (target) Object.assign(target, data); else state.expenses.push(data);
+        return { saved: "Expense saved." };
       });
       grid.append(field("Title *", title, "", true), field("Vehicle", vehicle), field("Category", category),
         field("Date *", date), field("Amount (" + S().currency + ") *", amount), field("Notes", notes, "", true));
@@ -609,7 +886,7 @@
     if (needVehicle()) return;
     openModal(existing ? "Edit maintenance schedule" : "Add maintenance schedule", (body, api) => {
       const s = existing || {};
-      const vehicle = selectInput(vehicleOptions(), s.vehicleId || activeVehicleId);
+      const vehicle = selectInput(vehicleOptions(s.vehicleId), s.vehicleId || activeVehicleId);
       const title = textInput(s.title, { maxLength: 120, placeholder: "e.g. Oil and filter change" });
       const months = numInput(s.intervalMonths || "", "1");
       const intervalDist = numInput(s.intervalKm ? round1(C.kmToDist(s.intervalKm, S().distanceUnit)) : "", "any");
@@ -631,20 +908,37 @@
         if (lastDate.value && !C.isValidDate(lastDate.value)) return "Last-done date is not valid.";
         const lastOdoVal = lastOdo.value === "" ? null : numVal(lastOdo);
         if (lastOdoVal !== null && lastOdoVal < 0) return "Last-done odometer cannot be negative.";
+        if (mVal !== null && mVal > 1200) return "Months must be 1200 or less.";
+        if (dVal !== null && dVal < 0) return "Distance interval cannot be negative.";
+        if (dVal !== null && C.distToKm(dVal, S().distanceUnit) > C.MAX_ODO_KM)
+          return "Distance interval is implausibly large.";
+        const leadDaysVal = leadDays.value === "" ? 14 : numVal(leadDays);
+        if (leadDaysVal === null || leadDaysVal < 0 || leadDaysVal > 3650 ||
+            !Number.isInteger(leadDaysVal))
+          return "Warn-days must be a whole number between 0 and 3650.";
+        const leadDistVal = leadDist.value === "" ? 0 : numVal(leadDist);
+        if (leadDistVal === null || leadDistVal < 0 ||
+            C.distToKm(leadDistVal, S().distanceUnit) > 1e6)
+          return "Warn distance must be 0 or more and not implausibly large.";
+        if (lastOdoVal !== null && C.distToKm(lastOdoVal, S().distanceUnit) > C.MAX_ODO_KM)
+          return "Last-done odometer is implausibly large.";
+        const target = existing ? state.schedules.find((x) => x.id === existing.id) : null;
+        if (existing && !target) return "This schedule no longer exists. Close this form and try again.";
         const data = {
           id: existing ? existing.id : C.uid(), vehicleId: vehicle.value, title: title.value.trim(),
           intervalMonths: mVal || null,
-          intervalDays: mVal ? null : (existing ? existing.intervalDays || null : null),
+          intervalDays: mVal ? null : (target ? target.intervalDays || null : null),
           intervalKm: dVal ? C.distToKm(dVal, S().distanceUnit) : null,
           lastDate: lastDate.value,
           lastOdometerKm: lastOdoVal === null ? null : C.distToKm(lastOdoVal, S().distanceUnit),
-          leadDays: Math.max(0, numVal(leadDays) ?? 14),
-          leadKm: C.distToKm(Math.max(0, numVal(leadDist) ?? 0), S().distanceUnit),
-          notes: s.notes || "", enabled: enabled.input.checked, sample: false
+          leadDays: leadDaysVal,
+          leadKm: C.distToKm(leadDistVal, S().distanceUnit),
+          notes: target ? target.notes || "" : "", enabled: enabled.input.checked, sample: false
         };
-        if (existing) Object.assign(existing, data); else state.schedules.push(data);
-        toast("Schedule saved.");
-        return null;
+        if (!existing && C.wouldExceedCap("schedules", state.schedules.length, 1))
+          return "GarageForge holds up to " + C.LIMITS.schedules.toLocaleString("en-US") + " schedule records. Export a backup and remove old records before adding more.";
+        if (target) Object.assign(target, data); else state.schedules.push(data);
+        return { saved: "Schedule saved." };
       });
       grid.append(
         field("Title *", title, "", true), field("Vehicle", vehicle),
@@ -666,7 +960,7 @@
     if (needVehicle()) return;
     openModal(existing ? "Edit document" : "Add document", (body, api) => {
       const d = existing || {};
-      const vehicle = selectInput(vehicleOptions(), d.vehicleId || activeVehicleId);
+      const vehicle = selectInput(vehicleOptions(d.vehicleId), d.vehicleId || activeVehicleId);
       const type = selectInput(C.DOC_TYPES.map((x) => [x, x]), d.type || "Insurance");
       const title = textInput(d.title, { maxLength: 120, placeholder: "e.g. Comprehensive insurance" });
       const provider = textInput(d.provider, { maxLength: 80 });
@@ -682,15 +976,22 @@
         if (issue.value && expiry.value && expiry.value < issue.value) return "Expiry date is before the issue date.";
         const costVal = cost.value === "" ? 0 : numVal(cost);
         if (costVal === null || costVal < 0) return "Cost cannot be negative.";
+        if (costVal > C.MAX_MONEY) return "Cost is implausibly large.";
+        const leadVal = lead.value === "" ? 30 : numVal(lead);
+        if (leadVal === null || leadVal < 0 || leadVal > 3650 || !Number.isInteger(leadVal))
+          return "Warn-days must be a whole number between 0 and 3650.";
+        const target = existing ? state.documents.find((x) => x.id === existing.id) : null;
+        if (existing && !target) return "This document no longer exists. Close this form and try again.";
         const data = {
           id: existing ? existing.id : C.uid(), vehicleId: vehicle.value, type: type.value,
           title: title.value.trim() || type.value, provider: provider.value.trim(),
           reference: reference.value.trim(), issueDate: issue.value, expiryDate: expiry.value,
-          cost: costVal, leadDays: Math.max(0, numVal(lead) ?? 30), notes: notes.value.trim(), sample: false
+          cost: costVal, leadDays: leadVal, notes: notes.value.trim(), sample: false
         };
-        if (existing) Object.assign(existing, data); else state.documents.push(data);
-        toast("Document saved.");
-        return null;
+        if (!existing && C.wouldExceedCap("documents", state.documents.length, 1))
+          return "GarageForge holds up to " + C.LIMITS.documents.toLocaleString("en-US") + " document records. Export a backup and remove old records before adding more.";
+        if (target) Object.assign(target, data); else state.documents.push(data);
+        return { saved: "Document saved." };
       });
       grid.append(
         field("Vehicle", vehicle), field("Type", type),
@@ -709,8 +1010,11 @@
       "Delete", () => {
         snapshotBefore("delete " + label);
         state[collection] = state[collection].filter((x) => x.id !== id);
-        const ok = save(); render();
-        if (ok) toast("Deleted.", "success", undoAction());
+        if (save()) { render(); toast("Deleted.", "success", undoAction()); }
+        else if (lastSaveFailure !== "external") {
+          rollbackToSnapshot(); render();
+          toast("Delete not saved: storage is full or unavailable, so nothing was deleted.", "error");
+        } else render();
       });
   }
 
@@ -755,7 +1059,12 @@
     const create = el("button", "btn btn-gold", "Create my first vehicle"); create.type = "button";
     create.addEventListener("click", () => editVehicle(null));
     const keep = el("button", "btn", "Keep the sample data"); keep.type = "button";
-    keep.addEventListener("click", () => { state.welcomeDismissed = true; save(); render(); });
+    keep.addEventListener("click", () => {
+      const before = state.welcomeDismissed;
+      state.welcomeDismissed = true;
+      if (!save() && lastSaveFailure !== "external") state.welcomeDismissed = before;
+      render();
+    });
     const remove = el("button", "btn btn-ghost", "Remove samples, start empty"); remove.type = "button";
     remove.addEventListener("click", () => {
       confirmDialog("Remove sample data?", "All sample vehicles and their entries will be deleted. Anything you created yourself is kept. You can undo this from Settings.",
@@ -766,8 +1075,13 @@
           for (const key of ["fuel", "services", "schedules", "documents", "expenses"])
             state[key] = state[key].filter((x) => !x.sample && !sampleIds.has(x.vehicleId));
           state.welcomeDismissed = true;
+          const beforeActive = activeVehicleId;
           activeVehicleId = (state.vehicles[0] || {}).id || "";
-          const ok = save(); render(); if (ok) toast("Sample data removed.", "success", undoAction());
+          if (save()) { render(); toast("Sample data removed.", "success", undoAction()); }
+          else if (lastSaveFailure !== "external") {
+            rollbackToSnapshot(beforeActive); render();
+            toast("Not saved: storage is full or unavailable, so the sample data was kept.", "error");
+          } else render();
         });
     });
     row.append(create, keep, remove);
@@ -881,8 +1195,11 @@
       done.addEventListener("click", () => {
         const sch = state.schedules.find((s) => s.id === r.id);
         const v = vehicleById(r.vehicleId);
+        const before = sch ? { lastDate: sch.lastDate, lastOdometerKm: sch.lastOdometerKm } : null;
         if (sch) { sch.lastDate = today(); if (v) sch.lastOdometerKm = v.currentOdometerKm; }
-        const ok = save(); render(); if (ok) toast("Marked done. Interval restarted from today.");
+        const ok = save();
+        if (!ok && lastSaveFailure !== "external" && sch && before) Object.assign(sch, before);
+        render(); if (ok) toast("Marked done. Interval restarted from today.");
       });
       item.append(done);
     }
@@ -915,7 +1232,14 @@
       const edit = el("button", "btn btn-small", "Edit"); edit.type = "button";
       edit.addEventListener("click", () => editVehicle(v));
       const arch = el("button", "btn btn-small btn-ghost", v.archived ? "Restore" : "Archive"); arch.type = "button";
-      arch.addEventListener("click", () => { v.archived = !v.archived; const ok = save(); render(); if (ok) toast(v.archived ? "Vehicle archived." : "Vehicle restored."); });
+      arch.addEventListener("click", () => {
+        const target = vehicleById(v.id) || v;
+        const before = target.archived;
+        target.archived = !target.archived;
+        const ok = save();
+        if (!ok && lastSaveFailure !== "external") target.archived = before;
+        render(); if (ok) toast(target.archived ? "Vehicle archived." : "Vehicle restored.");
+      });
       const del = el("button", "btn btn-small btn-ghost", "Delete"); del.type = "button";
       del.addEventListener("click", () => {
         confirmDialog("Delete " + v.name + "?", "The vehicle and all its fuel, service, schedule, document and expense entries will be deleted. You can undo this right after, or later from Settings.",
@@ -924,8 +1248,13 @@
             state.vehicles = state.vehicles.filter((x) => x.id !== v.id);
             for (const key of ["fuel", "services", "schedules", "documents", "expenses"])
               state[key] = state[key].filter((x) => x.vehicleId !== v.id);
+            const beforeActive = activeVehicleId;
             if (activeVehicleId === v.id) activeVehicleId = (state.vehicles[0] || {}).id || "";
-            const ok = save(); render(); if (ok) toast("Vehicle deleted.", "success", undoAction());
+            if (save()) { render(); toast("Vehicle deleted.", "success", undoAction()); }
+            else if (lastSaveFailure !== "external") {
+              rollbackToSnapshot(beforeActive); render();
+              toast("Delete not saved: storage is full or unavailable, so nothing was deleted.", "error");
+            } else render();
           });
       });
       row.append(use, edit, arch, del);
@@ -1380,29 +1709,126 @@
   }
 
   /* ---------- data export / import ---------- */
-  function download(filename, content, type) {
-    const blob = new Blob([content], { type: type || "application/octet-stream" });
-    const url = URL.createObjectURL(blob);
-    const a = el("a"); a.href = url; a.download = filename;
-    document.body.append(a); a.click(); a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 4000);
+  /* Android WebView ignores blob a[download] links (the manual shell has
+     no DownloadListener and ArjNative is exit-only), so a blob click there
+     saves nothing. Native exports therefore go through Capacitor
+     Filesystem + the system share sheet with files:[uri], and download()
+     resolves true only after the file was really handed off. On
+     web/desktop the save-file picker confirms the write (cancelling it
+     resolves false); where no picker exists a blob download cannot be
+     confirmed or cancelled detectably, so download() resolves null and
+     callers must say "started", never "exported", and a restore must ask
+     the user to confirm the auto-backup actually saved. */
+  let exportInFlight = false, exportSeq = 0;
+  function isNativeShell() {
+    return !!((window.Capacitor && window.Capacitor.isNativePlatform &&
+      window.Capacitor.isNativePlatform()) || window.ArjNative);
   }
-  function exportJson() {
-    download("garageforge-backup-" + today() + ".json",
-      JSON.stringify({ app: "GarageForge", exportedAt: today(), state }, null, 2), "application/json");
-    toast("Backup exported. Keep the file somewhere safe.");
+  async function sweepExportCache(plugins) {
+    if (!plugins || !plugins.Filesystem || !plugins.Filesystem.readdir) return;
+    try {
+      const old = await plugins.Filesystem.readdir({ path: "exports", directory: "CACHE" });
+      /* Only copies older than a day: a share recipient may still be
+         reading a recent export lazily, and deleting it at the next
+         export/start could break that hand-off. Files without a known
+         modification time are kept; the cache is OS-reclaimable. */
+      const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+      for (const f of (old && old.files) || []) {
+        if (!f || typeof f !== "object" || !isFinite(f.mtime) || f.mtime > cutoff) continue;
+        plugins.Filesystem.deleteFile({ path: "exports/" + f.name, directory: "CACHE" })
+          .catch(() => { /* cache is OS-reclaimable */ });
+      }
+    } catch (e) { /* no exports folder yet */ }
   }
-  function exportCsv(kind) {
+  async function download(filename, content, type) {
+    if (exportInFlight) {
+      toast("An export is already in progress. Finish it first.", "error");
+      return false;
+    }
+    exportInFlight = true;
+    try {
+      const plugins = window.Capacitor && window.Capacitor.Plugins;
+      if (isNativeShell()) {
+        if (!plugins || !plugins.Filesystem || !plugins.Share) {
+          toast("Export is not available in this Android build. Nothing was exported.", "error");
+          return false;
+        }
+        /* Unique cache name per export: same-day exports share a friendly
+           name, and one export's cleanup must never delete another copy
+           while its recipient may still be reading it. */
+        const unique = Date.now().toString(36) + "-" + (++exportSeq).toString(36) +
+          "-" + Math.random().toString(36).slice(2, 8);
+        const cacheName = /\.[^.]+$/.test(filename)
+          ? filename.replace(/\.[^.]+$/, "-" + unique + "$&") : filename + "-" + unique;
+        const cachePath = "exports/" + cacheName;
+        let written = null;
+        try {
+          await sweepExportCache(plugins);
+          written = await plugins.Filesystem.writeFile(
+            { path: cachePath, data: content, directory: "CACHE", encoding: "utf8", recursive: true });
+          await plugins.Share.share({ title: filename, files: [written.uri],
+            dialogTitle: "Save or share " + filename });
+          return true;
+        } catch (e) {
+          /* Cancelled or failed: no recipient is reading, so remove the
+             temporary copy now and say exactly that. */
+          if (written && plugins.Filesystem.deleteFile) {
+            try { await plugins.Filesystem.deleteFile({ path: cachePath, directory: "CACHE" }); }
+            catch (ignored) { /* swept on the next export / app start */ }
+          }
+          toast("Export was cancelled or could not be saved. Nothing was exported.", "error");
+          return false;
+        }
+      }
+      if (typeof window.showSaveFilePicker === "function") {
+        try {
+          const handle = await window.showSaveFilePicker({ suggestedName: filename });
+          const writable = await handle.createWritable();
+          await writable.write(content);
+          await writable.close();
+          return true;
+        } catch (e) {
+          if (e && e.name === "AbortError") {
+            toast("Export was cancelled. Nothing was exported.", "error");
+            return false;
+          }
+          /* Picker unavailable in this shell: fall through to the blob
+             download, which is reported as unconfirmed below. */
+        }
+      }
+      const blob = new Blob([content], { type: type || "application/octet-stream" });
+      const url = URL.createObjectURL(blob);
+      const a = el("a"); a.href = url; a.download = filename;
+      document.body.append(a); a.click(); a.remove();
+      /* A large backup can take a while to start saving on a slow device;
+         revoking after a few seconds could cancel it. */
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      return null; // started, but completion/cancel cannot be detected
+    } finally {
+      exportInFlight = false;
+    }
+  }
+  async function exportJson() {
+    /* Compact JSON: pretty-printing pushed a full backup past the old
+       import ceiling, so GarageForge could not restore its own export. */
+    const result = await download("garageforge-backup-" + today() + ".json",
+      JSON.stringify({ app: "GarageForge", exportedAt: today(), state }), "application/json");
+    if (result === true) toast("Backup exported. Keep the file somewhere safe.");
+    else if (result === null)
+      toast("Backup download started. Check your downloads folder and keep the file somewhere safe.");
+  }
+  async function exportCsv(kind) {
     const nameOf = (id) => (vehicleById(id) || {}).name || "";
+    let exported;
     if (kind === "fuel") {
-      download("garageforge-fuel.csv", C.toCsv(
+      exported = await download("garageforge-fuel.csv", C.toCsv(
         ["date", "vehicle", "odometer", "volume", "total_cost", "full_tank", "missed_previous", "station", "notes"],
         state.fuel.map((f) => [f.date, nameOf(f.vehicleId),
           round2(C.kmToDist(f.odometerKm, S().distanceUnit)),
           round2(C.litresToVol(f.volumeL, S().volumeUnit)),
           f.totalCost ?? "", f.fullTank ? "yes" : "no", f.missedPrevious ? "yes" : "no", f.station, f.notes])), "text/csv");
     } else if (kind === "services") {
-      download("garageforge-services.csv", C.toCsv(
+      exported = await download("garageforge-services.csv", C.toCsv(
         ["date", "vehicle", "title", "category", "odometer", "cost", "provider", "next_date", "next_odometer", "notes"],
         state.services.map((s) => [s.date, nameOf(s.vehicleId), s.title, s.category,
           s.odometerKm === null ? "" : round2(C.kmToDist(s.odometerKm, S().distanceUnit)),
@@ -1410,25 +1836,47 @@
           s.nextOdometerKm === null ? "" : round2(C.kmToDist(s.nextOdometerKm, S().distanceUnit)),
           s.notes])), "text/csv");
     } else {
-      download("garageforge-expenses.csv", C.toCsv(
+      exported = await download("garageforge-expenses.csv", C.toCsv(
         ["date", "vehicle", "title", "category", "amount", "odometer", "notes"],
         state.expenses.map((e) => [e.date, nameOf(e.vehicleId), e.title, e.category, e.amount,
           e.odometerKm === null ? "" : round2(C.kmToDist(e.odometerKm, S().distanceUnit)), e.notes])), "text/csv");
     }
-    toast("CSV exported in your current display units (" + C.distLabel(S().distanceUnit) + ", " + C.volLabel(S().volumeUnit) + ").");
+    /* download() already reported a cancelled/failed export. */
+    if (exported === true)
+      toast("CSV exported in your current display units (" + C.distLabel(S().distanceUnit) + ", " + C.volLabel(S().volumeUnit) + ").");
+    else if (exported === null)
+      toast("CSV download started in your current display units (" + C.distLabel(S().distanceUnit) + ", " + C.volLabel(S().volumeUnit) + "). Check your downloads folder.");
   }
+  /* At most one import file is read/parsed at a time: each file may be up
+     to 64 MB, so concurrent reads (and their previews replacing each
+     other) would spike memory and could silently discard an import the
+     user was looking at. The guard covers the read itself, not the file
+     picker, so cancelling a picker can never wedge later imports. */
+  let importReadInFlight = false;
   function pickFile(accept, onText) {
     const input = el("input"); input.type = "file"; input.accept = accept;
     input.addEventListener("change", () => {
       const file = input.files && input.files[0];
       if (!file) return;
-      if (file.size > 20 * 1024 * 1024) { toast("That file is larger than 20 MB and was not imported.", "error"); return; }
+      if (importReadInFlight) {
+        toast("Another import file is still being read. Wait for its " +
+          "preview, then choose this file again. Nothing was imported.", "error");
+        return;
+      }
+      if (file.size > C.IMPORT_FILE_MAX_BYTES) {
+        toast("That file is larger than " + Math.round(C.IMPORT_FILE_MAX_BYTES / 1048576) +
+          " MB and was not imported.", "error"); return;
+      }
+      importReadInFlight = true;
       toast("Reading " + file.name + "…", "loading");
       file.text().then((t) => {
         const toastEl = $("#toast");
         if (toastEl && toastEl.className.includes("toast-loading")) toastEl.classList.remove("show");
-        onText(t);
-      }).catch(() => toast("Could not read that file.", "error"));
+        try { onText(t); } finally { importReadInFlight = false; }
+      }).catch(() => {
+        importReadInFlight = false;
+        toast("Could not read that file.", "error");
+      });
     });
     input.click();
   }
@@ -1450,7 +1898,12 @@
       const cancel = el("button", "btn", "Cancel"); cancel.type = "button";
       cancel.addEventListener("click", () => api.close());
       const ok = el("button", "btn btn-red", confirmLabel); ok.type = "button";
-      ok.addEventListener("click", () => { api.close(); onConfirm(); });
+      let importSettled = false;
+      ok.addEventListener("click", () => {
+        if (importSettled) return; // double tap must not import twice
+        importSettled = true; ok.disabled = true; cancel.disabled = true;
+        api.close(); onConfirm();
+      });
       actions.append(cancel, ok);
       body.append(actions);
     });
@@ -1471,20 +1924,80 @@
         "Importing REPLACES everything currently in GarageForge, including settings (" +
           incoming.settings.currency + ", " + incoming.settings.distanceUnit + ", " +
           C.volLabel(incoming.settings.volumeUnit) + ").",
-        "A backup of your current data will be downloaded first, and you can undo the restore afterwards."
+        "A backup of your current data will be exported first, and you can undo the restore afterwards. If that export is cancelled, the restore stops and nothing changes."
       ];
-      if (check.dropped) lines.push(check.dropped + " invalid entr" + (check.dropped === 1 ? "y" : "ies") +
-        " in the file will be dropped (bad dates, unknown vehicles or out-of-range values).");
+      if (check.dropped) {
+        const parts = Object.entries(check.droppedByCollection || {})
+          .filter(([, n]) => n > 0).map(([k, n]) => n + " " + k);
+        lines.push(check.dropped + " entr" + (check.dropped === 1 ? "y" : "ies") +
+          " in the file will be dropped (invalid, duplicate, unknown vehicle, out-of-range, or past the record limits)" +
+          (parts.length ? ": " + parts.join(", ") + "." : "."));
+      }
+      if (check.unreadableCollections && check.unreadableCollections.length)
+        lines.push("These lists in the file could not be read at all and will be left out: " +
+          check.unreadableCollections.join(", ") + ".");
+      for (const ig of check.ignoredCollections || [])
+        lines.push("The file also contains " + ig.count + " \"" + ig.key +
+          "\" entr" + (ig.count === 1 ? "y" : "ies") +
+          " that GarageForge has no storage for; they will NOT be imported. " +
+          "Keep the backup file if you need them.");
+      if (check.ignoredPhotoFields)
+        lines.push(check.ignoredPhotoFields + " photo/attachment field(s) on records " +
+          "in the file will NOT be imported: GarageForge does not store photos. " +
+          "Keep the backup file if you need them.");
+      if (check.sizeWarning) lines.push(check.sizeWarning);
       if (!incoming.vehicles.length) lines.push("Warning: this backup contains no vehicles. Restoring it empties GarageForge.");
-      importPreview("Restore this backup?", lines, [], "Replace my data", () => {
-        snapshotBefore("restore JSON backup");
-        download("garageforge-auto-backup-before-restore-" + today() + ".json",
-          JSON.stringify({ app: "GarageForge", exportedAt: today(), state: undoSnapshot.state }, null, 2),
+      importPreview("Restore this backup?", lines, [], "Replace my data", async () => {
+        /* The auto-backup must really be handed off before anything is
+           replaced: a cancelled share sheet / save picker stops the
+           restore, and an unconfirmable blob download needs the user to
+           confirm the file actually saved. */
+        const rawAtStart = lastKnownRaw;
+        const backedUp = await download(
+          "garageforge-auto-backup-before-restore-" + today() + ".json",
+          JSON.stringify({ app: "GarageForge", exportedAt: today(), state }),
           "application/json");
-        state = incoming;
-        activeVehicleId = (state.vehicles.find((v) => !v.archived) || state.vehicles[0] || {}).id || "";
-        const ok = save(); render();
-        if (ok) toast("Backup restored. Previous data was downloaded as an auto-backup.", "success", undoAction());
+        if (backedUp === false) {
+          toast("Restore stopped: the auto-backup of your current data was not exported, so nothing was changed.", "error");
+          return;
+        }
+        /* Another tab changed data while the share sheet was open: the
+           auto-backup no longer covers the current data, so stop. */
+        if (lastKnownRaw !== rawAtStart || pendingExternalRaw !== undefined) {
+          toast("Restore stopped: GarageForge data changed in another tab " +
+            "during the auto-backup export. Nothing was changed; please repeat the restore.", "error");
+          return;
+        }
+        const applyRestore = () => {
+          snapshotBefore("restore JSON backup");
+          const beforeActive = activeVehicleId;
+          state = incoming;
+          activeVehicleId = (state.vehicles.find((v) => !v.archived) || state.vehicles[0] || {}).id || "";
+          if (save()) {
+            render();
+            toast("Backup restored. Previous data was exported as an auto-backup.", "success", undoAction());
+          } else if (lastSaveFailure === "external") {
+            render(); // newer tab data already reloaded by save()
+          } else {
+            /* Quota: roll back so memory and storage stay in agreement;
+               the backup file itself is untouched and can be retried. */
+            rollbackToSnapshot(beforeActive);
+            render();
+            toast("Restore not saved: storage is full or unavailable, so " +
+              "your current data was kept unchanged. Free space or export " +
+              "and delete old records, then repeat the restore.", "error");
+          }
+        };
+        if (backedUp === null) {
+          const shown = confirmDialog("Did the auto-backup save?",
+            "GarageForge started downloading an auto-backup of your current " +
+            "data, but this browser cannot confirm it finished. Check your " +
+            "downloads folder: only continue if the auto-backup file is there.",
+            "Auto-backup saved, replace my data", applyRestore, "Stop restore");
+          if (!shown)
+            toast("Restore stopped: another dialog is open, so the auto-backup " +
+              "confirmation could not be shown. Nothing was changed; repeat the restore.", "error");
+        } else applyRestore();
       });
     });
   }
@@ -1520,16 +2033,42 @@
         "Duplicates of existing rows are skipped. You can undo the whole import afterwards."
       ];
       if (!items.length) previewLines.push("No valid rows: nothing will be imported.");
+      const csvSizeWarning = items.length
+        ? C.storageSizeWarning(C.serializedChars(state) + JSON.stringify(items).length) : "";
+      if (csvSizeWarning) previewLines.push(csvSizeWarning);
+      const overCap = items.length > 0 &&
+        C.wouldExceedCap(kind, state[kind].length, items.length);
+      if (overCap) previewLines.push("This import cannot be applied: GarageForge holds up to " +
+        C.LIMITS[kind].toLocaleString("en-US") + " " + kind + " records, " +
+        state[kind].length.toLocaleString("en-US") + " are already stored, and adding " +
+        items.length.toLocaleString("en-US") + " would pass that limit. " +
+        "Export a backup and remove old records first. Nothing will be changed.");
       importPreview("Import " + kind + " CSV?", previewLines, allErrors,
-        items.length ? "Import " + items.length + " row(s)" : "Close", () => {
-          if (!items.length) return;
+        items.length && !overCap ? "Import " + items.length + " row(s)" : "Close", () => {
+          if (!items.length || overCap) return;
+          if (C.wouldExceedCap(kind, state[kind].length, items.length)) {
+            toast("Import stopped: GarageForge holds up to " +
+              C.LIMITS[kind].toLocaleString("en-US") + " " + kind +
+              " records and this import would pass that limit. Nothing was changed.", "error");
+            return;
+          }
           snapshotBefore("import " + kind + " CSV");
+          const beforeActive = activeVehicleId;
           state[kind].push(...items);
           for (const item of items) if (item.odometerKm) bumpOdometer(item.vehicleId, item.odometerKm);
-          const ok = save(); render();
-          if (ok) toast("Imported " + items.length + " row(s)" +
-            (allErrors.length ? "; skipped " + allErrors.length + " (see preview)." : "."),
-            "success", undoAction());
+          if (save()) {
+            render();
+            toast("Imported " + items.length + " row(s)" +
+              (allErrors.length ? "; skipped " + allErrors.length + " (see preview)." : "."),
+              "success", undoAction());
+          } else if (lastSaveFailure === "external") {
+            render(); // newer tab data already reloaded by save()
+          } else {
+            rollbackToSnapshot(beforeActive);
+            render();
+            toast("Import not saved: storage is full or unavailable, so " +
+              "nothing was imported. Free space, then repeat the import.", "error");
+          }
         });
     });
   }
@@ -1557,10 +2096,12 @@
     apply.style.marginTop = "14px";
     apply.addEventListener("click", () => {
       const applySettings = () => {
+        const before = state.settings;
         state.settings = { currency: currency.value, distanceUnit: distanceUnit.value,
           volumeUnit: volumeUnit.value, consumptionMode: consumptionMode.value, theme: theme.value };
-        const ok = save(); render();
-        if (ok) toast("Settings saved.");
+        if (save()) { render(); toast("Settings saved."); }
+        else if (lastSaveFailure !== "external") { state.settings = before; render(); }
+        else render();
       };
       if (currency.value !== S().currency) {
         confirmDialog("Change currency symbol only?",
@@ -1604,16 +2145,20 @@
           const settings = state.settings;
           state = C.sanitizeState({ settings });
           state.welcomeDismissed = true;
+          const beforeActive = activeVehicleId;
           activeVehicleId = "";
-          const ok = save(); render();
-          if (ok) toast("All data deleted.", "success", undoAction());
+          if (save()) { render(); toast("All data deleted.", "success", undoAction()); }
+          else if (lastSaveFailure !== "external") {
+            rollbackToSnapshot(beforeActive); render();
+            toast("Delete not saved: storage is full or unavailable, so nothing was deleted.", "error");
+          } else render();
         });
     });
     data.append(danger);
     if (undoSnapshot) {
       const undoBtn = el("button", "btn btn-small", "Undo: " + undoSnapshot.label); undoBtn.type = "button";
       undoBtn.style.marginLeft = "10px";
-      undoBtn.addEventListener("click", restoreUndo);
+      undoBtn.addEventListener("click", () => restoreUndo(true));
       data.append(undoBtn);
     }
     grid.append(data);
@@ -1639,8 +2184,11 @@
     activate.addEventListener("click", () => {
       const result = C.validateLicenseKey(keyInput.value);
       if (!result.valid) { toast(result.reason, "error"); return; }
+      const beforePro = state.pro;
       state.pro = { licenseKey: keyInput.value.trim().toUpperCase(), activatedAt: today() };
-      const ok = save(); render(); if (ok) toast("Pro activated on this device.");
+      if (save()) { render(); toast("Pro activated on this device."); }
+      else if (lastSaveFailure !== "external") { state.pro = beforePro; render(); }
+      else render();
     });
     keyRow.append(keyInput, activate);
     pro.append(keyRow);
@@ -1648,7 +2196,7 @@
 
     const about = el("div", "card");
     about.append(el("h3", "", "About"));
-    about.append(el("p", "", "GarageForge 1.0.4 — a FORGE application by A.R.J for Android and Windows."));
+    about.append(el("p", "", "GarageForge 1.0.5 — a FORGE application by A.R.J for Android and Windows."));
     const linkP = el("p");
     const a = el("a", "", "github.com/ARJ-CODEX");
     a.href = "https://github.com/ARJ-CODEX"; a.target = "_blank"; a.rel = "noopener noreferrer";
@@ -1713,8 +2261,29 @@
         preservedRaw ? "Download preserved copy" : "Export backup");
       exp.type = "button";
       exp.addEventListener("click", preservedRaw
-        ? () => download("garageforge-preserved-unreadable-data.json",
-            preservedRaw, "application/json")
+        ? async () => {
+            const result = await download("garageforge-preserved-unreadable-data.json",
+              preservedRaw, "application/json");
+            if (result === true) {
+              preservedSafe = true; preservedRaw = ""; loadWarning = "";
+              render();
+              toast("Preserved copy exported. Keep the file somewhere safe.");
+            } else if (result === null) {
+              const shown = confirmDialog("Did the preserved copy save?",
+                "GarageForge started downloading the preserved copy, but this " +
+                "browser cannot confirm it finished. Check your downloads folder: " +
+                "only continue if the file is there, because saving changes will " +
+                "then replace the unreadable data on this device.",
+                "Preserved copy saved", () => {
+                  preservedSafe = true; preservedRaw = ""; loadWarning = "";
+                  render();
+                },
+                "Not saved yet");
+              if (!shown)
+                toast("Another dialog is open, so the preserved-copy confirmation " +
+                  "could not be shown. The preserved copy is still protected; repeat the download.", "error");
+            }
+          }
         : exportJson);
       warn.append(exp);
       panel.append(warn);
@@ -1730,7 +2299,11 @@
   /* Android hardware back via Capacitor when present */
   if (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.App) {
     window.Capacitor.Plugins.App.addListener("backButton", () => {
-      if (modalState) modalState.requestClose();
+      /* One Back law for every shell: confirm dialogs, dirty forms and
+         unapplied settings are handled by __arjBack, not bypassed here. */
+      if (window.__arjBack) { window.__arjBack(); return; }
+      if (confirmState) confirmState.cancel();
+      else if (modalState) modalState.requestClose();
       else if (historyStack.length) goBack();
       else if (window.__arjRequestExit) window.__arjRequestExit(); else window.Capacitor.Plugins.App.exitApp();
     });
@@ -1739,8 +2312,10 @@
     navigator.serviceWorker.register("sw.js").catch(() => {});
   }
   render();
+  /* Remove export cache copies stranded by an app kill after sharing. */
+  if (isNativeShell()) sweepExportCache(window.Capacitor && window.Capacitor.Plugins);
 
-/* ---- Back law (2026-12-17) by A.R.J ----
+/* ---- Back law (2026-12-22) by A.R.J ----
    Internal Back is immediate unless unsaved data or a running operation
    would be lost. Back on the root screen (Android) and closing the desktop
    window ask Stay/Exit first. The Android shell calls __arjBack(); the
@@ -1757,7 +2332,14 @@
     return s[0].value !== S().currency || s[1].value !== S().distanceUnit ||
       s[2].value !== S().volumeUnit || s[3].value !== S().consumptionMode || s[4].value !== S().theme;
   }
-  function leaveView() { if (historyStack.length) { try { history.back(); return; } catch (e) {} } view = "dashboard"; render(); }
+  window.__arjSettingsDirty = settingsDirty;
+  function leaveView() {
+    if (historyStack.length) {
+      window.__arjAllowPopstate = true;
+      try { history.back(); return; } catch (e) { window.__arjAllowPopstate = false; }
+    }
+    view = "dashboard"; render();
+  }
   function warning() { try { return (settingsDirty() ? "Your settings changes have not been applied and will be lost if you exit." : null) || null; } catch (e) { return null; } }
   function flush() { try {  } catch (e) { /* best effort before exit */ } }
   function closeDialog(result) {
@@ -1848,6 +2430,7 @@
   window.__arjRequestExit = function () { return showExit(); };
   window.__arjBack = function () {
     if (open) { closeDialog(false); return true; }
+    if (confirmState) { confirmState.cancel(); return true; }
     if (document.querySelector(".arj-guide-backdrop")) { try { history.back(); } catch (e) {} return true; }
     if (modalState) { modalState.requestClose(); return true; }
     if (settingsDirty()) { showDiscard(leaveView); return true; }

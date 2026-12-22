@@ -7,11 +7,11 @@ available inside the app under Guide.
 <!-- download-status:start -->
 ## Download
 
-**Current version:** 1.0.4 (2026-12-17)
+**Current version:** 1.0.5 (2026-12-22)
 
-**Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/garageforge/releases) (tag `v1.0.4`)
+**Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/garageforge/releases) (tag `v1.0.5`)
 
-Version 1.0.4 is a native Android release by A.R.J. Download `GarageForge-1.0.4-android.apk` from the official GitHub Releases page above; it is signed with the A.R.J Android release key. There is no Web/PWA release.
+Version 1.0.5 is a native Android release by A.R.J. Download `GarageForge-1.0.5-android.apk` from the official GitHub Releases page above; it is signed with the A.R.J Android release key. There is no Web/PWA release. The Windows installer and portable executable are built from the included Electron project (`desktop/`, workflow `.github/workflows/windows.yml`); the 1.0.5 official download named above is the Android APK.
 
 ### Verify before installing
 
@@ -30,8 +30,8 @@ Version 1.0.4 is a native Android release by A.R.J. Download `GarageForge-1.0.4-
 
 ## Vehicles and odometer
 
-- Only a name is required. Make, model, year, plate, fuel type, tank size
-  and notes are optional.
+- Only a name is required. Make, model, year, plate, VIN, fuel type, tank
+  size, purchase date/price and notes are optional.
 - Keep the current odometer up to date: mileage reminders and
   cost-per-distance depend on it. Fuel/service entries with a higher
   odometer update it automatically.
@@ -79,12 +79,23 @@ Version 1.0.4 is a native Android release by A.R.J. Download `GarageForge-1.0.4-
   vehicle they go to, and every skipped line with its line number.
   Duplicate rows are skipped. A vehicle column naming one of your vehicles
   files rows under that vehicle.
+- On Android, exports open the system share sheet so you choose where the
+  file goes; success is only reported after the file is handed off, and
+  cancelling the share sheet exports nothing. On desktop/web a save-file
+  picker is used where available (cancelling exports nothing); where the
+  browser cannot confirm a download, GarageForge says the download
+  started instead of claiming it exported.
+- CSV import accepts up to 100,000 valid rows and JSON backup files up
+  to 64 MB.
 - JSON restore only accepts a real GarageForge backup, shows current vs
-  backup counts, downloads an auto-backup of your current data first, and
-  can be undone. Deletes and imports can also be undone from the message
+  backup counts, exports an auto-backup of your current data first (if that
+  export is cancelled, the restore stops and nothing changes; if the
+  browser cannot confirm the auto-backup download, you are asked to check
+  it saved before anything is replaced), and can be undone. Deletes and imports can also be undone from the message
   shown afterwards or from Settings.
-- If storage is full or unavailable, GarageForge warns you visibly and
-  never claims a change was saved. Export a backup immediately.
+- If storage is full or unavailable, GarageForge warns you visibly,
+  rolls the change back, and never claims it was saved. Export a backup
+  immediately.
 - Keep backups safe: uninstalling can delete local data.
 
 ## Units and currency

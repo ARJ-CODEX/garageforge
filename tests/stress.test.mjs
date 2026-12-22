@@ -59,17 +59,16 @@ test("stress: 20k-row CSV import, duplicates and hostile rows", () => {
     lines.push(`2026-01-01,Car A,${i * 10},40,60,yes,"Station, ""quoted""","=SUM(A1:A2) <script>alert(1)</script>"`);
   lines.push("2026-01-01,Car A,0,40,60,yes,dupe,dupe"); // duplicate of row 2
   lines.push("not-a-date,Car A,1,40,60,yes,x,x");
-  lines.push("2026-01-03,Car A,999999,40,60,yes,beyond,beyond"); // row 20001: beyond cap
+  lines.push("2026-01-03,Car A,999999,40,60,yes,beyond,beyond"); // row 20001: within the 100k cap
   const text = lines.join("\n");
   const parsed = timed("parseCsv 20k rows", 5000, () => C.parseCsv(text));
   assert.equal(parsed.records.length, 20001);
   const { items, errors } = timed("importCsvRows 20k rows", 8000, () =>
     C.importCsvRows("fuel", parsed.records, "v1", { distanceUnit: "km", volumeUnit: "L" },
       { lines: parsed.lines, vehicles: [{ id: "v1", name: "Car A" }], existing: [] }));
-  assert.equal(items.length, 19998);
+  assert.equal(items.length, 19999);
   assert.ok(errors.some((e) => e.includes("duplicate")));
   assert.ok(errors.some((e) => e.includes("invalid date")));
-  assert.ok(errors.some((e) => e.includes("not imported"))); // beyond 20k cap is reported, not silent
   // Re-importing the same file adds nothing (all duplicates).
   const again = timed("re-import 20k rows (all duplicates)", 8000, () =>
     C.importCsvRows("fuel", parsed.records.slice(0, 19998), "v1",

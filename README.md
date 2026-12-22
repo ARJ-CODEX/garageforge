@@ -12,11 +12,11 @@ Owner: A.R.J (github.com/ARJ-CODEX)
 <!-- download-status:start -->
 ## Download
 
-**Current version:** 1.0.4 (2026-12-17)
+**Current version:** 1.0.5 (2026-12-22)
 
-**Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/garageforge/releases) (tag `v1.0.4`)
+**Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/garageforge/releases) (tag `v1.0.5`)
 
-Version 1.0.4 is a native Android release by A.R.J. Download `GarageForge-1.0.4-android.apk` from the official GitHub Releases page above; it is signed with the A.R.J Android release key. There is no Web/PWA release.
+Version 1.0.5 is a native Android release by A.R.J. Download `GarageForge-1.0.5-android.apk` from the official GitHub Releases page above; it is signed with the A.R.J Android release key. There is no Web/PWA release. The Windows installer and portable executable are built from the included Electron project (`desktop/`, workflow `.github/workflows/windows.yml`); the 1.0.5 official download named above is the Android APK.
 
 ### Verify before installing
 
@@ -49,11 +49,15 @@ Back inside GarageForge works immediately: it closes the open panel, sheet, or v
   consumption, 12-month spending chart, consumption trend, category totals.
 - **Search and filters** on fuel, service and document lists.
 - **Backup and portability**: full JSON backup/restore plus CSV export and
-  import for fuel, services and expenses. Imports preview valid rows and
-  every skipped line before applying; duplicates are skipped; restore only
-  accepts a real GarageForge backup, downloads an auto-backup first, and
-  deletes/imports/restores can be undone. Storage failures warn visibly and
-  are never reported as saved.
+  import for fuel, services and expenses (CSV import accepts the same
+  100,000-row ceiling the export can produce, and JSON backups up to
+  64 MB). Imports preview valid rows and every skipped line before
+  applying; duplicates are skipped; restore only accepts a real
+  GarageForge backup, exports an auto-backup first (cancelling that export
+  stops the restore; where a browser cannot confirm the download, you are
+  asked to confirm it saved), and deletes/imports/restores can be undone.
+  Storage failures warn visibly, roll the change back, and are never
+  reported as saved.
 - **Units and currency**: km or miles, litres or US/UK gallons, ten
   currencies. Stored data is always kilometres and litres internally;
   changing currency changes the symbol only (amounts are not converted).
@@ -85,8 +89,8 @@ Back inside GarageForge works immediately: it closes the open panel, sheet, or v
 node --test "tests/*.test.mjs"   # core logic tests
 node tests/browser-check.mjs     # Chromium desktop/mobile workflow checks
 python3 scripts/make-icons.py    # regenerate all icon formats + framing proof
-cd mobile && npm install && npm run stage && npx cap add android && npx cap sync android
-cd desktop && npm install && npm run dist   # stages desktop/www first
+cd mobile && npm ci && npm run stage && npx cap add android && npx cap sync android
+cd desktop && npm ci && npm run dist   # stages desktop/www first
 ```
 
 See `GUIDE.md` for the full user guide, `docs/RESEARCH.md` for competitor
