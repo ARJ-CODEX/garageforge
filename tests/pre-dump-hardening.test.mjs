@@ -293,5 +293,5 @@ test("CI installs from lockfiles; gitignore hides secrets, not lockfiles", () =>
   for (const pat of ["node_modules/", "*.keystore", "*.jks", ".env"])
     assert.ok(ignore.includes(pat), ".gitignore covers " + pat);
   assert.doesNotMatch(ignore, /package-lock/, "lockfiles stay committable");
-  assert.match(read("sw.js"), /garageforge-v8/, "SW cache moved with shipped app.js");
+  assert.match(read("sw.js"), /garageforge-v10/, "SW cache moved with shipped app.js");
 });

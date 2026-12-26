@@ -12,17 +12,17 @@ Owner: A.R.J (github.com/ARJ-CODEX)
 <!-- download-status:start -->
 ## Download
 
-**Current version:** 1.0.5 (2026-12-22)
+**Current version:** 1.0.6 (2026-12-26)
 
-**Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/garageforge/releases) (tag `v1.0.5`)
+**Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/garageforge/releases) (tag `v1.0.6`)
 
-Version 1.0.5 is a native Android release by A.R.J. Download `GarageForge-1.0.5-android.apk` from the official GitHub Releases page above; it is signed with the A.R.J Android release key. There is no Web/PWA release. The Windows installer and portable executable are built from the included Electron project (`desktop/`, workflow `.github/workflows/windows.yml`); the 1.0.5 official download named above is the Android APK.
+Version 1.0.6 is a native Android release by A.R.J. Download `GarageForge-1.0.6-android.apk` from the official GitHub Releases page above; it is signed with the A.R.J Android release key. There is no Web/PWA release. The Windows installer and portable executable are built from the included Electron project (`desktop/`, workflow `.github/workflows/windows.yml`); the 1.0.6 official download named above is the Android APK.
 
 ### Verify before installing
 
 - Download only from the official GitHub Releases page above.
 - Verify the SHA-256 checksum of every downloaded asset against `SHA256SUMS` published with this release before installing or running it; checksum verification does not replace code signing.
-- No Pro checkout, sponsor link, crypto gateway, or wallet address is configured in this release, and no payment is taken in the app. The free version is complete.
+- No Pro checkout is configured in this release, and no payment is taken in the app. To support A.R.J, use the coffee (donate) icon in the app or the official donate page: https://arj-donate.pages.dev. The free version is complete.
 - See [CHANGELOG.md](CHANGELOG.md) for version history and update notes. Back up or export your data before updating when the app provides an export option.
 <!-- download-status:end -->
 
@@ -66,8 +66,10 @@ Back inside GarageForge works immediately: it closes the open panel, sheet, or v
   loading skeleton, and success/error/loading messages — transform/opacity
   only, so it stays smooth, and fully respecting reduced-motion settings.
 - **GarageForge Pro** architecture (entitlements + licence-key activation)
-  with a genuinely complete free version. Payment options are announced by
-  A.R.J; the app never asks for card details.
+  with a genuinely complete free version. No Pro checkout is configured and
+  the app never asks for card details. To support A.R.J, use the coffee
+  (donate) icon in the app or the official donate page:
+  https://arj-donate.pages.dev.
 
 ## Install
 

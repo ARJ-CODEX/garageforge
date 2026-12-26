@@ -2175,8 +2175,9 @@
       "Priority support from A.R.J (planned)"])
       proList.append(el("li", "", item));
     pro.append(proList);
-    pro.append(el("p", "muted small", "Payment and sponsor options will be announced by A.R.J at github.com/ARJ-CODEX. " +
-      "GarageForge never asks for card details inside the app. If you already received a licence key, enter it below."));
+    pro.append(el("p", "muted small", "No Pro checkout is configured and GarageForge never asks for card details inside the app. " +
+      "To support A.R.J, use the coffee (donate) icon in Settings (About) on phone, or in the side menu on desktop — it opens the official donate page. " +
+      "Only trust donation details there. If you already received a licence key, enter it below."));
     const keyInput = textInput(state.pro.licenseKey, { maxLength: 64, placeholder: "GF-PRO-XXXX-XXXX-XXXX-CC" });
     keyInput.setAttribute("aria-label", "Pro licence key");
     const keyRow = el("div", "row");
@@ -2196,13 +2197,19 @@
 
     const about = el("div", "card");
     about.append(el("h3", "", "About"));
-    about.append(el("p", "", "GarageForge 1.0.5 — a FORGE application by A.R.J for Android and Windows."));
-    const linkP = el("p");
-    const a = el("a", "", "github.com/ARJ-CODEX");
-    a.href = "https://github.com/ARJ-CODEX"; a.target = "_blank"; a.rel = "noopener noreferrer";
-    linkP.append(a);
-    about.append(linkP);
+    about.append(el("p", "", "GarageForge 1.0.6 — a FORGE application by A.R.J for Android and Windows."));
     about.append(el("p", "muted small", "Proprietary A.R.J License. Works offline. No account, no tracking."));
+    /* Menu-only A.R.J links on phone: the bottom nav carries no icons row;
+       this Settings panel is their phone home. On desktop the always-open
+       side rail already shows the set, so CSS hides this panel copy there
+       and exactly one set is visible in every state. Cloned from the rail
+       so the three links stay identical to the desktop set. */
+    const railLinks = document.querySelector("#rail > .arj-links");
+    if (railLinks) {
+      const panelLinks = el("div", "arj-panel-links");
+      panelLinks.append(railLinks.cloneNode(true), el("p", "arj-copy", "© A.R.J"));
+      about.append(panelLinks);
+    }
     grid.append(about);
 
     root.append(grid);
