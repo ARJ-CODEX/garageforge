@@ -4,6 +4,10 @@ Official downloads: https://github.com/ARJ-CODEX/garageforge/releases
 
 All notable changes to GarageForge. Author: A.R.J.
 
+## [1.0.7] - 2026-12-27
+
+- Removed the "By A.R.J" text from the app interface; the A.R.J link icons and © A.R.J remain. No Pro checkout is configured in this release, and no payment is taken in the app; to support A.R.J, use the coffee (donate) icon in the app or the official donate page: https://arj-donate.pages.dev. The free version is complete.
+
 ## [1.0.6] - 2026-12-26
 
 - Added the A.R.J link icons (GitHub, apps home, and coffee donate) in the app. No Pro checkout is configured in this release, and no payment is taken in the app; to support A.R.J, use the coffee (donate) icon in the app or the official donate page: https://arj-donate.pages.dev. The free version is complete.

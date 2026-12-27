@@ -1698,7 +1698,7 @@
 
   function viewGuide(root) {
     const wrap = el("div", "guide");
-    wrap.append(el("p", "muted", "GarageForge by A.R.J — installable for Android and Windows, fully offline, no account."));
+    wrap.append(el("p", "muted", "GarageForge — installable for Android and Windows, fully offline, no account."));
     for (const section of window.GarageGuide || []) {
       wrap.append(el("h2", "", section.title));
       const ul = el("ul");
@@ -2197,7 +2197,7 @@
 
     const about = el("div", "card");
     about.append(el("h3", "", "About"));
-    about.append(el("p", "", "GarageForge 1.0.6 — a FORGE application by A.R.J for Android and Windows."));
+    about.append(el("p", "", "GarageForge 1.0.7 — a FORGE application for Android and Windows."));
     about.append(el("p", "muted small", "Proprietary A.R.J License. Works offline. No account, no tracking."));
     /* Menu-only A.R.J links on phone: the bottom nav carries no icons row;
        this Settings panel is their phone home. On desktop the always-open

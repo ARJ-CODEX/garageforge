@@ -1,7 +1,7 @@
 {
   "name": "GarageForge",
   "short_name": "GarageForge",
-  "description": "Vehicle, fuel, service, reminder and document tracker by A.R.J. Works offline.",
+  "description": "Vehicle, fuel, service, reminder and document tracker. Works offline.",
   "id": "com.arj.garageforge",
   "start_url": ".",
   "scope": ".",

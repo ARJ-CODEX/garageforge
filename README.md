@@ -12,11 +12,11 @@ Owner: A.R.J (github.com/ARJ-CODEX)
 <!-- download-status:start -->
 ## Download
 
-**Current version:** 1.0.6 (2026-12-26)
+**Current version:** 1.0.7 (2026-12-27)
 
-**Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/garageforge/releases) (tag `v1.0.6`)
+**Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/garageforge/releases) (tag `v1.0.7`)
 
-Version 1.0.6 is a native Android release by A.R.J. Download `GarageForge-1.0.6-android.apk` from the official GitHub Releases page above; it is signed with the A.R.J Android release key. There is no Web/PWA release. The Windows installer and portable executable are built from the included Electron project (`desktop/`, workflow `.github/workflows/windows.yml`); the 1.0.6 official download named above is the Android APK.
+Version 1.0.7 is a native Android release. Download `GarageForge-1.0.7-android.apk` from the official GitHub Releases page above; it is signed with the A.R.J Android release key. There is no Web/PWA release. The Windows installer and portable executable are built from the included Electron project (`desktop/`, workflow `.github/workflows/windows.yml`); the 1.0.7 official download named above is the Android APK.
 
 ### Verify before installing
 
