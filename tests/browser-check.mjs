@@ -193,7 +193,7 @@ try {
   await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
   await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
   await send("Page.reload"); await wait(1100);
-  check("mobile bottom nav", await evalJs(`getComputedStyle(document.querySelector('#rail')).position === 'fixed'`));
+  check("mobile bottom nav", await evalJs(`(()=>{const r=document.querySelector('#rail').getBoundingClientRect();return r.bottom>=innerHeight-2&&r.top>innerHeight/2&&document.querySelectorAll('.nav-item').length>=9;})()`));
   check("no horizontal overflow mobile", await evalJs(`document.documentElement.scrollWidth <= innerWidth + 1`));
   await shot("screenshot-mobile.png");
   check("service worker registered", await evalJs(`navigator.serviceWorker.getRegistration().then(r=>!!r)`));

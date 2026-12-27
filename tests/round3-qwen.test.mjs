@@ -56,14 +56,15 @@ test("M1: photos/unknown data and unreadable lists are reported, never silently 
   });
   assert.equal(r.ok, true);
   assert.deepEqual(r.ignoredCollections, [{ key: "photos", count: 3 }]);
-  assert.equal(r.ignoredPhotoFields, 2, "vehicle photo + document attachments counted");
+  assert.equal(r.ignoredPhotoFields, 1, "vehicle photo counted (no storage for it)");
+  assert.equal(r.droppedAttachments, 1, "invalid document attachment reported, not silent");
   assert.deepEqual(r.unreadableCollections, ["fuel"]);
   assert.equal(r.droppedByCollection.fuel, 1, "wrong-type list counts as dropped");
   assert.equal(r.counts.vehicles, 1, "the vehicle itself still imports");
   assert.equal(r.counts.documents, 1, "the document itself still imports");
   const app = read("app.js");
   assert.match(app, /has no storage for; they will NOT be imported/);
-  assert.match(app, /GarageForge does not store photos/);
+  assert.match(app, /droppedAttachments/, "preview reports dropped attachments");
   assert.match(app, /could not be read at all and will be left out/);
 });
 
@@ -104,15 +105,18 @@ test("M1 neighbour: an ordinary backup imports with no warning and no drops", ()
   assert.equal(good.sizeWarning, "");
 });
 
-test("M2: no image decode path exists to guard; large files are refused before reading", () => {
-  for (const f of ["app.js", "core.js"]) {
-    const src = read(f);
-    assert.doesNotMatch(src,
-      /createImageBitmap|new Image\(|FileReader|getContext\(|drawImage|readAsDataURL/,
-      f + " decodes no images (attachments are planned, not shipped)");
-  }
-  assert.match(read("app.js"), /Receipt and document attachments \(planned\)/,
-    "the app does not claim a photo feature it does not have");
+test("M2: attachment reads are bounded before reading; large imports refused before reading", () => {
+  const appSrc = read("app.js");
+  assert.doesNotMatch(appSrc, /createImageBitmap|drawImage|getContext\(/,
+    "no canvas decode path; attachments are stored as bounded data URLs");
+  const att = appSrc.slice(appSrc.indexOf("function attachmentField"),
+    appSrc.indexOf("function viewAttachment"));
+  assert.ok(att.indexOf("file.size > C.ATTACHMENT_LIMITS.perFileBytes") <
+    att.indexOf("reader.readAsDataURL(file)"),
+    "per-file attachment ceiling refuses before the file is read");
+  assert.ok(att.indexOf("ATTACHMENT_TYPES, file.type") <
+    att.indexOf("reader.readAsDataURL(file)"),
+    "attachment type is checked before reading");
   const app = read("app.js");
   const pick = app.slice(app.indexOf("function pickFile"),
     app.indexOf("/* Preview dialog"));

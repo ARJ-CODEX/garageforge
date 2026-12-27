@@ -180,9 +180,12 @@ test("licence key checksum and entitlements", () => {
   assert.equal(C.validateLicenseKey("hello").valid, false);
   const free = C.sanitizeState({});
   assert.equal(C.hasEntitlement(free, "fuel.log"), true);
-  assert.equal(C.hasEntitlement(free, "stats.advanced"), false);
+  assert.equal(C.hasEntitlement(free, "stats.advanced"), true, "advanced stats are free");
+  assert.equal(C.hasEntitlement(free, "reports.printable"), true);
+  assert.equal(C.hasEntitlement(free, "receipts.attachments"), true);
+  assert.equal(C.hasEntitlement(free, "sync.cloud"), false);
   const pro = C.sanitizeState({ pro: { licenseKey: key } });
-  assert.equal(C.hasEntitlement(pro, "stats.advanced"), true);
+  assert.equal(C.hasEntitlement(pro, "sync.cloud"), true);
 });
 
 test("large dataset stays correct and fast", () => {

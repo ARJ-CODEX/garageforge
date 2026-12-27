@@ -3,7 +3,7 @@
   "use strict";
   window.GarageGuide = [
     { title: "Back button and exiting", items: ["Back inside the app returns to the previous screen or closes the open dialog immediately. If a form has unsaved changes, or an operation is running, Back first asks whether to discard or keep editing. On the main (root) screen, the Android Back button and closing the desktop window ask Stay or Exit before the app closes, with a clear warning when unsaved work or a running operation would be lost."] },
-    { title: "Download", items: ["Current version: 1.0.7 (2026-12-27)", "Official downloads: GitHub Releases: https://github.com/ARJ-CODEX/garageforge/releases (tag v1.0.7)", "Version 1.0.7 is a native Android release. Download GarageForge-1.0.7-android.apk from the official GitHub Releases page above; it is signed with the A.R.J Android release key. There is no Web/PWA release. The Windows installer and portable executable are built from the included Electron project; the 1.0.7 official download named here is the Android APK.", "Verify before installing", "Download only from the official GitHub Releases page above. Verify the SHA-256 checksum of every downloaded asset against SHA256SUMS published with this release before installing; checksum verification does not replace code signing. No Pro checkout is configured in this release, and no payment is taken in the app. To support A.R.J, use the coffee (donate) icon in the app or the official donate page: https://arj-donate.pages.dev. The free version is complete. See CHANGELOG.md for version history and update notes. Back up or export your data before updating when the app provides an export option."] },
+    { title: "Download", items: ["Current version: 1.0.8 (2026-12-27)", "Official downloads: GitHub Releases: https://github.com/ARJ-CODEX/garageforge/releases (tag v1.0.8)", "Version 1.0.8 is a native Android release. Download GarageForge-1.0.8-android.apk from the official GitHub Releases page above; it is signed with the A.R.J Android release key. There is no Web/PWA release. The Windows installer and portable executable are built from the included Electron project; the 1.0.8 official download named here is the Android APK.", "Verify before installing", "Download only from the official GitHub Releases page above. Verify the SHA-256 checksum of every downloaded asset against SHA256SUMS published with this release before installing; checksum verification does not replace code signing. No Pro checkout is configured in this release, and no payment is taken in the app. To support A.R.J, use the coffee (donate) icon in the app or the official donate page: https://arj-donate.pages.dev. The free version is complete. See CHANGELOG.md for version history and update notes. Back up or export your data before updating when the app provides an export option."] },
     { title: "Getting started", items: [
       "GarageForge works fully offline. Your vehicles, fuel logs, services, documents and expenses are stored only on this device.",
       "On first run, sample data is shown so every screen makes sense. Keep it, remove it, or create your own vehicle from the welcome panel.",
@@ -27,11 +27,29 @@
     { title: "Maintenance schedules and reminders", items: [
       "A schedule repeats by calendar months (31 Jan + 1 month = 28 Feb), by distance, or both — whichever comes first. Set when it was last done and how early you want the warning (lead time / lead distance).",
       "Reminders shows overdue items first in red, then due-soon items, then everything else. Mark a schedule done to restart its interval from today and the current odometer.",
-      "Reminders are calculated inside the app. Check the app regularly; GarageForge does not run background services."
+      "Reminders are calculated inside the app. Enable notifications in Reminders to be notified on this device when an item enters its lead time and while it is overdue, where the platform grants permission; otherwise check the Reminders badge and list."
     ]},
     { title: "Insurance and documents", items: [
       "Track insurance, registration, inspection, warranty, driving licence and road tax with provider, reference number, issue and expiry dates and cost.",
       "Expiry warnings use the lead time you set per document (30 days by default)."
+    ]},
+    { title: "Notifications", items: [
+      "Reminders → Notifications: opt in to on-device notifications for due-soon (lead time reached) and overdue maintenance, documents and next-service items. Schedules and documents use their own lead days/lead distance; next-service items use the lead set in that panel.",
+      "A due-soon item notifies once when it enters its lead window; an overdue item at most once a day. Checked on open and periodically while the app runs. Nothing is sent to a server.",
+      "Where notification permission is not granted or not offered, the Reminders badge and list are the warning."
+    ]},
+    { title: "Attachments", items: [
+      "Fill-ups, services, expenses and documents can carry up to 3 receipt/document attachments each, 400 KB per file (JPEG, PNG, WebP or PDF), with a bounded total.",
+      "View or save/share an attachment from the record's edit form. Attachments stay on this device and are included in JSON backups; restore previews report invalid or over-limit attachments."
+    ]},
+    { title: "Trip log and mileage report", items: [
+      "Log business, personal, commute or other trips with from/to, start/end odometer or distance, and trip cost.",
+      "The mileage report totals business versus personal distance by period, shows monthly mileage, and estimates reimbursement as business distance times your rate per kilometre. Check the rate your rules allow.",
+      "Trips export and import as CSV."
+    ]},
+    { title: "Forecast and vehicle report", items: [
+      "Dashboard and Statistics forecast the next service (distance-due dates projected from your driving rate, with basis and confidence), estimated next-service cost, monthly cost from complete months, and projected year cost. With too little history, GarageForge says so.",
+      "Print / save PDF report (Statistics or Vehicles) prints a vehicle report; Export report (HTML) saves a self-contained report file to open, print or save as PDF anywhere."
     ]},
     { title: "Expenses and statistics", items: [
       "Record parking, tolls, washing, accessories, fines and other costs under Expenses (in the Service screen).",
@@ -43,7 +61,7 @@
       "Filter by vehicle or category. Lists are shown newest first."
     ]},
     { title: "Backup, import and export", items: [
-      "Settings → Your data: export a full JSON backup, or CSV files for fuel, services and expenses. Keep backups somewhere safe; uninstalling the app can delete local data.",
+      "Settings → Your data: export a full JSON backup (including trips and attachments), or CSV files for fuel, services, expenses and trips. Keep backups somewhere safe; uninstalling the app can delete local data.",
       "Every import shows a preview first: valid rows, target vehicle, and every skipped line with its line number. Duplicate rows are skipped, and a vehicle column naming one of your vehicles files rows under that vehicle.",
       "On Android, exports open the system share sheet so you choose where the file goes; success is only reported after the file is handed off, and cancelling exports nothing. On desktop/web a save-file picker is used where available and cancelling exports nothing; where the browser cannot confirm a download, GarageForge says the download started instead of claiming it exported. CSV import accepts up to 100,000 valid rows and JSON backup files up to 64 MB.",
       "JSON restore only accepts a real GarageForge backup, exports an auto-backup of your current data first (cancelling that export stops the restore; where the browser cannot confirm the auto-backup download, you are asked to check it saved before anything is replaced), and can be undone. Deletes and imports can be undone from the message afterwards or from Settings; undoing from Settings asks first because it also discards changes made since.",
@@ -61,7 +79,7 @@
     ]},
     { title: "GarageForge Pro", items: [
       "The free version is complete for vehicle, fuel, service, reminder, document, statistics and backup use, with no ads and no account.",
-      "Pro is planned to add advanced reports, attachments and optional sync. If you received a licence key, enter it in Settings → Pro. No Pro checkout is configured and the app never asks for card details. To support A.R.J, use the coffee (donate) icon in Settings (About) on phone, or in the side menu on desktop, which opens the official donate page: https://arj-donate.pages.dev. Only trust donation details on that official page."
+      "Notifications, attachments, trip log, forecast and printable reports are free. Pro is planned to add optional sync and multi-driver sharing. If you received a licence key, enter it in Settings → Pro. No Pro checkout is configured and the app never asks for card details. To support A.R.J, use the coffee (donate) icon in Settings (About) on phone, or in the side menu on desktop, which opens the official donate page: https://arj-donate.pages.dev. Only trust donation details on that official page."
     ]},
     { title: "Troubleshooting", items: [
       "No consumption figure yet: you need two full-tank fill-ups for the same vehicle with no missed fill-up between them.",

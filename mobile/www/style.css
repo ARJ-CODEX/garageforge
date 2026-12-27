@@ -393,3 +393,23 @@ body{display:flex;flex-direction:column;height:100dvh;overflow:hidden}
   .modal{max-height:calc(100dvh - 92px - env(safe-area-inset-bottom))}
   #toast{left:50%;bottom:calc(74px + env(safe-area-inset-bottom))!important}
 }
+
+/* ---- attachments, forecast, print report (1.0.8) ---- */
+.attachment-field input[type="file"]{width:100%;min-width:0}
+.attachment-list{display:flex;flex-direction:column;gap:8px}
+.attachment-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;border:1px solid var(--line);
+  border-radius:12px;padding:8px 10px;background:var(--bg2)}
+.attachment-name{flex:1;min-width:min(180px,100%);overflow-wrap:anywhere}
+.attachment-preview{max-width:100%;height:auto;border-radius:12px;border:1px solid var(--line)}
+.forecast-card p{margin:6px 0;overflow-wrap:anywhere}
+#printReport{display:none}
+@media print{
+  #app,#modalRoot,#toast{display:none!important}
+  body{height:auto;overflow:visible;background:#fff;color:#17130c}
+  #printReport{display:block;margin:12mm;font:15px/1.55 system-ui,sans-serif;color:#17130c}
+  #printReport h1{color:#8a5d00;margin-bottom:2px}
+  #printReport h2{color:#8a5d00;margin-top:26px}
+  #printReport table{border-collapse:collapse;width:100%}
+  #printReport th,#printReport td{border:1px solid #cbbd97;padding:6px 9px;text-align:left;overflow-wrap:anywhere}
+  #printReport th{background:#f7ecd2}
+}

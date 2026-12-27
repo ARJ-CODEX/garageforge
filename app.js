@@ -66,11 +66,19 @@
        a collection of the wrong type) must never vanish silently: callers
        preserve the original bytes and warn before any save overwrites. */
     let dropped = 0;
-    for (const key of ["vehicles", "fuel", "services", "schedules", "documents", "expenses"]) {
+    for (const key of ["vehicles", "fuel", "services", "schedules", "documents", "expenses", "trips"]) {
       if (parsed[key] === undefined) continue;
       if (!Array.isArray(parsed[key])) dropped++;
       else dropped += Math.max(0, parsed[key].length - clean[key].length);
     }
+    /* Attachments past the bounds (or invalid) are dropped by sanitising;
+       count them too so the original bytes are preserved and warned. */
+    let rawAtt = 0;
+    for (const key of ["fuel", "services", "documents", "expenses"])
+      if (Array.isArray(parsed[key]))
+        for (const rec of parsed[key])
+          if (rec && Array.isArray(rec.attachments)) rawAtt += rec.attachments.length;
+    dropped += Math.max(0, rawAtt - C.attachmentTotals(clean).count);
     return { state: clean, dropped };
   }
   function preserveUnreadable(raw, message) {
@@ -309,7 +317,7 @@
   let view = "dashboard";
   let activeVehicleId = (state.vehicles.find((v) => !v.archived) || state.vehicles[0] || {}).id || "";
   let historyStack = [];
-  const filters = { fuelQ: "", fuelVehicle: "active", serviceQ: "", serviceCat: "all", docQ: "", statsVehicle: "active", reminderFilter: "all" };
+  const filters = { fuelQ: "", fuelVehicle: "active", serviceQ: "", serviceCat: "all", docQ: "", statsVehicle: "active", reminderFilter: "all", tripQ: "", tripType: "all", tripPeriod: "all" };
 
   const S = () => state.settings;
   const vehicleById = (id) => state.vehicles.find((v) => v.id === id);
@@ -329,7 +337,7 @@
   /* ---------- navigation ---------- */
   const NAV = [
     ["dashboard", "Dashboard"], ["vehicles", "Vehicles"], ["fuel", "Fuel"],
-    ["service", "Service"], ["reminders", "Reminders"], ["documents", "Documents"],
+    ["service", "Service"], ["trips", "Trips"], ["reminders", "Reminders"], ["documents", "Documents"],
     ["stats", "Statistics"], ["guide", "Guide"], ["settings", "Settings"]
   ];
   const TITLES = {
@@ -337,6 +345,7 @@
     vehicles: ["Vehicles", "Every vehicle you track"],
     fuel: ["Fuel log", "Fill-ups and consumption"],
     service: ["Service & expenses", "Repairs, maintenance and other costs"],
+    trips: ["Trip log", "Business and personal mileage"],
     reminders: ["Reminders", "Due and overdue maintenance and documents"],
     documents: ["Documents", "Insurance, registration, inspection and more"],
     stats: ["Statistics", "Costs, consumption and trends"],
@@ -648,6 +657,119 @@
     if (v && km !== null && km > v.currentOdometerKm) v.currentOdometerKm = km;
   }
 
+  /* ---------- attachments (bounded receipts / documents) ---------- */
+  const fmtBytes = (n) => n >= 1048576 ? (n / 1048576).toFixed(1) + " MB"
+    : Math.max(1, Math.round(n / 1024)) + " KB";
+  function attachmentCapError(existing, next) {
+    const totals = C.attachmentTotals(state);
+    const oldChars = existing && existing.attachments
+      ? existing.attachments.reduce((a, x) => a + (x.dataUrl || "").length, 0) : 0;
+    const newChars = next.reduce((a, x) => a + x.dataUrl.length, 0);
+    if (totals.chars - oldChars + newChars > C.ATTACHMENT_LIMITS.totalChars)
+      return "Attachment storage is full (about " +
+        fmtBytes(C.ATTACHMENT_LIMITS.totalChars * 3 / 4) +
+        " total). Remove an attachment from another record first; nothing was saved.";
+    return "";
+  }
+  /* File picker field: validates type and size BEFORE reading, reads one
+     file at a time, and only lists a file after it was read and passed
+     the same cleaning the storage layer applies. */
+  function attachmentField(existing, api) {
+    let items = existing && existing.attachments
+      ? existing.attachments.map((a) => ({ ...a })) : [];
+    let reading = false;
+    const wrap = el("div", "field full attachment-field");
+    wrap.append(el("label", "", "Receipt / document attachments"));
+    const list = el("div", "attachment-list");
+    const status = el("span", "hint",
+      "Up to " + C.ATTACHMENT_LIMITS.perRecord + " files per record, " +
+      fmtBytes(C.ATTACHMENT_LIMITS.perFileBytes) +
+      " each (JPEG, PNG, WebP or PDF). Stored only on this device and included in JSON backups.");
+    const picker = el("input"); picker.type = "file";
+    picker.accept = "image/jpeg,image/png,image/webp,application/pdf";
+    picker.setAttribute("aria-label", "Add attachment");
+    function renderList() {
+      list.textContent = "";
+      for (const a of items) {
+        const row = el("div", "attachment-row");
+        row.append(el("span", "attachment-name", a.name + " · " + fmtBytes(a.size)));
+        const view = el("button", "btn btn-small",
+          a.mime.startsWith("image/") ? "View" : "Save / share"); view.type = "button";
+        view.addEventListener("click", async () => {
+          if (a.mime.startsWith("image/")) {
+            /* Inline preview: opening a modal here would close and lose
+               the edit form underneath. */
+            const existingImg = row.querySelector(".attachment-preview");
+            if (existingImg) { existingImg.remove(); view.textContent = "View"; return; }
+            const img = el("img", "attachment-preview");
+            img.src = a.dataUrl; img.alt = a.name;
+            row.append(img); view.textContent = "Hide";
+          } else {
+            const result = await download(a.name, a.dataUrl.split(",")[1] || "",
+              a.mime, { base64: true });
+            if (result === true) toast("Attachment saved or shared.");
+            else if (result === null)
+              toast("Attachment download started. Check your downloads folder.");
+          }
+        });
+        const remove = el("button", "btn btn-small btn-ghost", "Remove"); remove.type = "button";
+        remove.addEventListener("click", () => {
+          items = items.filter((x) => x.id !== a.id);
+          api.markDirty(); renderList();
+        });
+        row.append(view, remove);
+        list.append(row);
+      }
+      picker.disabled = reading || items.length >= C.ATTACHMENT_LIMITS.perRecord;
+    }
+    picker.addEventListener("change", () => {
+      const file = picker.files && picker.files[0];
+      picker.value = "";
+      if (!file) return;
+      if (reading) { toast("An attachment is still being read. Wait for it first.", "error"); return; }
+      if (!Object.prototype.hasOwnProperty.call(C.ATTACHMENT_TYPES, file.type)) {
+        toast("That file type is not accepted. Use a JPEG, PNG, WebP or PDF file.", "error"); return;
+      }
+      if (file.size > C.ATTACHMENT_LIMITS.perFileBytes) {
+        toast("That file is " + fmtBytes(file.size) + "; attachments are limited to " +
+          fmtBytes(C.ATTACHMENT_LIMITS.perFileBytes) + " each. Nothing was added.", "error"); return;
+      }
+      if (items.length >= C.ATTACHMENT_LIMITS.perRecord) {
+        toast("This record already has " + C.ATTACHMENT_LIMITS.perRecord +
+          " attachments. Remove one first.", "error"); return;
+      }
+      reading = true; renderList();
+      const reader = new FileReader();
+      reader.onload = () => {
+        reading = false;
+        if (!wrap.isConnected) return; // form was closed while reading
+        const cleaned = C.cleanAttachments(
+          [{ id: C.uid(), name: file.name, mime: file.type, dataUrl: String(reader.result || "") }]);
+        if (!cleaned.length) {
+          toast("That file could not be read as a valid attachment. Nothing was added.", "error");
+        } else {
+          items.push(cleaned[0]); api.markDirty();
+          toast("Attachment added. Save the record to keep it.");
+        }
+        renderList();
+      };
+      reader.onerror = () => {
+        reading = false;
+        if (!wrap.isConnected) return;
+        renderList();
+        toast("Could not read that file. Nothing was added.", "error");
+      };
+      reader.readAsDataURL(file);
+    });
+    wrap.append(list, picker, status);
+    renderList();
+    return { wrap, get: () => items.map((a) => ({ ...a })), busy: () => reading };
+  }
+  function attachmentBadge(record) {
+    const n = record && record.attachments ? record.attachments.length : 0;
+    return n ? el("span", "pill pill-unknown", n + " attachment" + (n === 1 ? "" : "s")) : null;
+  }
+
   /* ---------- editors ---------- */
   function editVehicle(existing) {
     openModal(existing ? "Edit vehicle" : "Add vehicle", (body, api) => {
@@ -750,6 +872,7 @@
       const missed = checkField("Missed a previous fill-up", f.missedPrevious);
       const station = textInput(f.station, { maxLength: 80 });
       const notes = textInput(f.notes, { maxLength: 500 });
+      const att = attachmentField(existing, api);
       const syncTotal = () => {
         const v = numVal(volume), p = numVal(price);
         if (v !== null && p !== null && v > 0 && p >= 0) total.value = round2(v * p);
@@ -766,12 +889,14 @@
         if (C.distToKm(odoVal, S().distanceUnit) > C.MAX_ODO_KM) return "Odometer is implausibly large.";
         if (C.volToLitres(volVal, S().volumeUnit) > C.MAX_VOLUME_L) return "Volume is implausibly large.";
         if (totalVal !== null && totalVal > C.MAX_MONEY) return "Total cost is implausibly large.";
+        if (att.busy()) return "An attachment is still being read. Wait a moment, then save again.";
+        const attErr = attachmentCapError(existing, att.get()); if (attErr) return attErr;
         const data = {
           id: existing ? existing.id : C.uid(), vehicleId: vehicle.value, date: date.value,
           odometerKm: C.distToKm(odoVal, S().distanceUnit),
           volumeL: C.volToLitres(volVal, S().volumeUnit), totalCost: totalVal,
           fullTank: full.input.checked, missedPrevious: missed.input.checked,
-          station: station.value.trim(), notes: notes.value.trim(), sample: false
+          station: station.value.trim(), notes: notes.value.trim(), attachments: att.get(), sample: false
         };
         const target = existing ? state.fuel.find((x) => x.id === existing.id) : null;
         if (existing && !target) return "This fill-up no longer exists. Close this form and try again.";
@@ -788,7 +913,7 @@
         field("Price per " + C.volLabel(S().volumeUnit) + " (" + S().currency + ")", price, "Optional: fills in the total for you."),
         field("Total cost (" + S().currency + ")", total),
         full.wrap, missed.wrap,
-        field("Station", station), field("Notes", notes)
+        field("Station", station), field("Notes", notes), att.wrap
       );
     });
   }
@@ -807,6 +932,7 @@
       const nextDate = dateInput(s.nextDate || "");
       const nextOdo = numInput(s.nextOdometerKm ? round1(C.kmToDist(s.nextOdometerKm, S().distanceUnit)) : "", "any");
       const notes = textInput(s.notes, { maxLength: 1000 });
+      const att = attachmentField(existing, api);
       const grid = formShell(body, api, existing ? "Save entry" : "Add entry", () => {
         if (!title.value.trim()) return "Give the entry a title.";
         if (!C.isValidDate(date.value)) return "Enter a valid date.";
@@ -822,6 +948,8 @@
           return "Odometer is implausibly large.";
         if (nextOdoVal !== null && C.distToKm(nextOdoVal, S().distanceUnit) > C.MAX_ODO_KM)
           return "Next-due odometer is implausibly large.";
+        if (att.busy()) return "An attachment is still being read. Wait a moment, then save again.";
+        const attErr = attachmentCapError(existing, att.get()); if (attErr) return attErr;
         const data = {
           id: existing ? existing.id : C.uid(), vehicleId: vehicle.value, title: title.value.trim(),
           category: category.value, date: date.value,
@@ -829,7 +957,7 @@
           cost: costVal, provider: provider.value.trim(),
           nextDate: nextDate.value,
           nextOdometerKm: nextOdoVal === null ? null : C.distToKm(nextOdoVal, S().distanceUnit),
-          notes: notes.value.trim(), sample: false
+          notes: notes.value.trim(), attachments: att.get(), sample: false
         };
         const target = existing ? state.services.find((x) => x.id === existing.id) : null;
         if (existing && !target) return "This service entry no longer exists. Close this form and try again.";
@@ -845,7 +973,7 @@
         field("Cost (" + S().currency + ")", cost), field("Garage / provider", provider),
         field("Next due date (optional)", nextDate, "Adds a reminder."),
         field("Next due odometer (optional)", nextOdo),
-        field("Notes", notes, "", true)
+        field("Notes", notes, "", true), att.wrap
       );
     });
   }
@@ -860,25 +988,29 @@
       const date = dateInput(e.date || today());
       const amount = numInput(e.amount ?? "", "any");
       const notes = textInput(e.notes, { maxLength: 500 });
+      const att = attachmentField(existing, api);
       const grid = formShell(body, api, existing ? "Save expense" : "Add expense", () => {
         if (!title.value.trim()) return "Give the expense a title.";
         if (!C.isValidDate(date.value)) return "Enter a valid date.";
         const amt = numVal(amount);
         if (amt === null || amt < 0) return "Amount must be 0 or more.";
         if (amt > C.MAX_MONEY) return "Amount is implausibly large.";
+        if (att.busy()) return "An attachment is still being read. Wait a moment, then save again.";
+        const attErr = attachmentCapError(existing, att.get()); if (attErr) return attErr;
         const target = existing ? state.expenses.find((x) => x.id === existing.id) : null;
         if (existing && !target) return "This expense no longer exists. Close this form and try again.";
         const data = { id: existing ? existing.id : C.uid(), vehicleId: vehicle.value,
           title: title.value.trim(), category: category.value, date: date.value,
           amount: amt, odometerKm: target ? target.odometerKm ?? null : null,
-          notes: notes.value.trim(), sample: false };
+          notes: notes.value.trim(), attachments: att.get(), sample: false };
         if (!existing && C.wouldExceedCap("expenses", state.expenses.length, 1))
           return "GarageForge holds up to " + C.LIMITS.expenses.toLocaleString("en-US") + " expense records. Export a backup and remove old records before adding more.";
         if (target) Object.assign(target, data); else state.expenses.push(data);
         return { saved: "Expense saved." };
       });
       grid.append(field("Title *", title, "", true), field("Vehicle", vehicle), field("Category", category),
-        field("Date *", date), field("Amount (" + S().currency + ") *", amount), field("Notes", notes, "", true));
+        field("Date *", date), field("Amount (" + S().currency + ") *", amount), field("Notes", notes, "", true),
+        att.wrap);
     });
   }
 
@@ -970,6 +1102,7 @@
       const cost = numInput(d.cost ?? "", "any");
       const lead = numInput(d.leadDays ?? 30, "1");
       const notes = textInput(d.notes, { maxLength: 1000 });
+      const att = attachmentField(existing, api);
       const grid = formShell(body, api, existing ? "Save document" : "Add document", () => {
         if (issue.value && !C.isValidDate(issue.value)) return "Issue date is not valid.";
         if (expiry.value && !C.isValidDate(expiry.value)) return "Expiry date is not valid.";
@@ -980,13 +1113,15 @@
         const leadVal = lead.value === "" ? 30 : numVal(lead);
         if (leadVal === null || leadVal < 0 || leadVal > 3650 || !Number.isInteger(leadVal))
           return "Warn-days must be a whole number between 0 and 3650.";
+        if (att.busy()) return "An attachment is still being read. Wait a moment, then save again.";
+        const attErr = attachmentCapError(existing, att.get()); if (attErr) return attErr;
         const target = existing ? state.documents.find((x) => x.id === existing.id) : null;
         if (existing && !target) return "This document no longer exists. Close this form and try again.";
         const data = {
           id: existing ? existing.id : C.uid(), vehicleId: vehicle.value, type: type.value,
           title: title.value.trim() || type.value, provider: provider.value.trim(),
           reference: reference.value.trim(), issueDate: issue.value, expiryDate: expiry.value,
-          cost: costVal, leadDays: leadVal, notes: notes.value.trim(), sample: false
+          cost: costVal, leadDays: leadVal, notes: notes.value.trim(), attachments: att.get(), sample: false
         };
         if (!existing && C.wouldExceedCap("documents", state.documents.length, 1))
           return "GarageForge holds up to " + C.LIMITS.documents.toLocaleString("en-US") + " document records. Export a backup and remove old records before adding more.";
@@ -1000,6 +1135,79 @@
         field("Issue date", issue), field("Expiry date", expiry),
         field("Cost (" + S().currency + ")", cost),
         field("Warn this many days before expiry", lead),
+        field("Notes", notes, "", true), att.wrap
+      );
+    });
+  }
+
+  function editTrip(existing) {
+    if (needVehicle()) return;
+    openModal(existing ? "Edit trip" : "Add trip", (body, api) => {
+      const t = existing || {};
+      const vehicle = selectInput(vehicleOptions(t.vehicleId), t.vehicleId || activeVehicleId);
+      const type = selectInput(C.TRIP_TYPES.map((x) => [x, x]), t.type || "Personal");
+      const title = textInput(t.title, { maxLength: 120, placeholder: "e.g. Client visit" });
+      const date = dateInput(t.date || today());
+      const from = textInput(t.from, { maxLength: 120 });
+      const to = textInput(t.to, { maxLength: 120 });
+      const unit = C.distLabel(S().distanceUnit);
+      const startOdo = numInput(t.startOdometerKm !== null && t.startOdometerKm !== undefined
+        ? round1(C.kmToDist(t.startOdometerKm, S().distanceUnit)) : "", "any");
+      const endOdo = numInput(t.endOdometerKm !== null && t.endOdometerKm !== undefined
+        ? round1(C.kmToDist(t.endOdometerKm, S().distanceUnit)) : "", "any");
+      const distance = numInput(existing ? round1(C.kmToDist(t.distanceKm, S().distanceUnit)) : "", "any");
+      const cost = numInput(t.cost ?? "", "any");
+      const notes = textInput(t.notes, { maxLength: 500 });
+      const syncDistance = () => {
+        const a = numVal(startOdo), b = numVal(endOdo);
+        if (a !== null && b !== null && b >= a) distance.value = round1(b - a);
+      };
+      startOdo.addEventListener("input", syncDistance);
+      endOdo.addEventListener("input", syncDistance);
+      const grid = formShell(body, api, existing ? "Save trip" : "Add trip", () => {
+        if (!C.isValidDate(date.value)) return "Enter a valid date.";
+        const startVal = startOdo.value === "" ? null : numVal(startOdo);
+        const endVal = endOdo.value === "" ? null : numVal(endOdo);
+        if (startVal !== null && startVal < 0) return "Start odometer cannot be negative.";
+        if (endVal !== null && endVal < 0) return "End odometer cannot be negative.";
+        if (startVal !== null && endVal !== null && endVal < startVal)
+          return "End odometer is before the start odometer.";
+        const distVal = distance.value === "" ? null : numVal(distance);
+        if (distVal === null || distVal <= 0)
+          return "Enter the trip distance, or start and end odometer.";
+        if (startVal !== null && endVal !== null &&
+            Math.abs((endVal - startVal) - distVal) > 0.6)
+          return "Distance does not match the start and end odometer. Fix one of them.";
+        const costVal = cost.value === "" ? 0 : numVal(cost);
+        if (costVal === null || costVal < 0) return "Trip cost cannot be negative.";
+        if (costVal > C.MAX_MONEY) return "Trip cost is implausibly large.";
+        const toKm = (v) => v === null ? null : C.distToKm(v, S().distanceUnit);
+        if ((startVal !== null && toKm(startVal) > C.MAX_ODO_KM) ||
+            (endVal !== null && toKm(endVal) > C.MAX_ODO_KM) ||
+            toKm(distVal) > C.MAX_ODO_KM)
+          return "Odometer or distance is implausibly large.";
+        const target = existing ? state.trips.find((x) => x.id === existing.id) : null;
+        if (existing && !target) return "This trip no longer exists. Close this form and try again.";
+        const data = { id: existing ? existing.id : C.uid(), vehicleId: vehicle.value,
+          date: date.value, type: type.value, title: title.value.trim() || "Trip",
+          from: from.value.trim(), to: to.value.trim(),
+          startOdometerKm: toKm(startVal), endOdometerKm: toKm(endVal),
+          distanceKm: toKm(distVal), cost: costVal, notes: notes.value.trim(), sample: false };
+        if (!existing && C.wouldExceedCap("trips", state.trips.length, 1))
+          return "GarageForge holds up to " + C.LIMITS.trips.toLocaleString("en-US") +
+            " trip records. Export a backup and remove old records before adding more.";
+        if (target) Object.assign(target, data); else state.trips.push(data);
+        bumpOdometer(data.vehicleId, data.endOdometerKm);
+        return { saved: "Trip saved." };
+      });
+      grid.append(
+        field("Vehicle", vehicle), field("Type", type),
+        field("Trip title", title, "Business trips count toward the mileage reimbursement estimate.", true),
+        field("Date *", date), field("From", from), field("To", to),
+        field("Start odometer (" + unit + ")", startOdo),
+        field("End odometer (" + unit + ")", endOdo),
+        field("Distance (" + unit + ") *", distance, "Filled in from the odometer readings when both are given."),
+        field("Trip cost (" + S().currency + ")", cost, "Tolls, parking and similar for this trip."),
         field("Notes", notes, "", true)
       );
     });
@@ -1072,7 +1280,7 @@
           snapshotBefore("remove sample data");
           const sampleIds = new Set(state.vehicles.filter((v) => v.sample).map((v) => v.id));
           state.vehicles = state.vehicles.filter((v) => !v.sample);
-          for (const key of ["fuel", "services", "schedules", "documents", "expenses"])
+          for (const key of ["fuel", "services", "schedules", "documents", "expenses", "trips"])
             state[key] = state[key].filter((x) => !x.sample && !sampleIds.has(x.vehicleId));
           state.welcomeDismissed = true;
           const beforeActive = activeVehicleId;
@@ -1123,6 +1331,263 @@
     return svg;
   }
 
+  /* ---------- forecast & printable report ---------- */
+  function forecastCard(vehicleId) {
+    const f = C.forecast(state, vehicleId, today());
+    const card = el("div", "card forecast-card");
+    card.style.marginTop = "16px";
+    card.append(el("h3", "", "Forecast"));
+    const lines = [];
+    if (f.nextService) {
+      lines.push("Next service: " + f.nextService.title.replace(/^Next: /, "") +
+        (f.nextService.predictedDate ? " — predicted " + f.nextService.predictedDate : "") +
+        " (" + f.nextService.state + ")" +
+        (f.estimatedNextServiceCost !== null
+          ? ", estimated " + money(f.estimatedNextServiceCost) + " (" + f.estimateBasis + ")" : "") + ".");
+    } else lines.push("No upcoming service is scheduled yet. Add a maintenance schedule to forecast the next service.");
+    if (f.nextDocument)
+      lines.push("Next document: " + f.nextDocument.title +
+        (f.nextDocument.dueDate ? " expires " + f.nextDocument.dueDate : "") + ".");
+    if (f.monthly) {
+      lines.push("Forecast monthly cost: " + money(f.monthly.total) +
+        " (fuel " + money(f.monthly.fuel) + ", service " + money(f.monthly.service) +
+        ", other " + money(f.monthly.other) + ") — average of the last " +
+        f.basisMonths + " complete month(s). Projected year: " +
+        money(f.projectedYearCost) + ".");
+    } else lines.push("Not enough complete-month cost history for a monthly forecast yet.");
+    if (f.upcomingDocumentCost > 0)
+      lines.push("Documents expiring in the next 12 months cost " +
+        money(f.upcomingDocumentCost) + " last time; budget for renewals.");
+    if (f.rate)
+      lines.push("Driving rate: about " + dist(f.rate.kmPerDay, 1) + " per day (" +
+        f.rate.confidence + " confidence, from " + f.rate.points +
+        " dated odometer reading(s) over " + f.rate.days + " days). " +
+        "Distance-due dates are projected from this rate.");
+    else lines.push("Add dated fuel or trip odometer readings over at least two weeks to project distance-due dates.");
+    for (const line of lines) card.append(el("p", "muted small", line));
+    return card;
+  }
+  async function downloadReport(vehicleId) {
+    const v = vehicleById(vehicleId);
+    if (!v) return;
+    const html = C.reportHtml(state, vehicleId, today());
+    const safe = v.name.replace(/[^\w-]+/g, "-").replace(/^-+|-+$/g, "") || "vehicle";
+    const result = await download("garageforge-report-" + safe + "-" + today() + ".html",
+      html, "text/html");
+    if (result === true)
+      toast("Report exported. Open it in a browser and print or save it as PDF.");
+    else if (result === null)
+      toast("Report download started. Open it and print or save it as PDF.");
+  }
+  /* Print uses a dedicated print-only section built with textContent;
+     print CSS hides the app chrome so only the report reaches paper/PDF. */
+  function printReport(vehicleId) {
+    const r = C.vehicleReport(state, vehicleId, today());
+    if (!r) return;
+    const old = document.querySelector("#printReport");
+    if (old) old.remove();
+    const root = el("section"); root.id = "printReport";
+    const v = r.vehicle, f = r.forecast;
+    root.append(el("h1", "", v.name + " — vehicle report"));
+    root.append(el("p", "", "Generated " + r.generatedAt + " by GarageForge. " +
+      [v.make, v.model, v.year, v.fuelType, v.plate].filter(Boolean).join(" · ")));
+    const table = (heads, rows) => {
+      if (!rows.length) return el("p", "", "None recorded.");
+      const t = el("table"); const thead = el("thead"); const hr = el("tr");
+      for (const h of heads) hr.append(el("th", "", h));
+      thead.append(hr); t.append(thead);
+      const tbody = el("tbody");
+      for (const cells of rows) {
+        const tr = el("tr");
+        for (const c of cells) tr.append(el("td", "", String(c)));
+        tbody.append(tr);
+      }
+      t.append(tbody); return t;
+    };
+    root.append(el("h2", "", "Summary"));
+    root.append(table(["Measure", "Value"], [
+      ["Odometer", dist(v.currentOdometerKm)],
+      ["Total cost", money(r.stats.totalCost)],
+      ["Average consumption", consumption(r.stats.averageL100)],
+      ["Cost per distance", costPerDist(r.stats.costPerKmAll)],
+      ["Attachments stored", r.attachments.count]
+    ]));
+    root.append(el("h2", "", "Forecast"));
+    root.append(el("p", "",
+      (f.nextService ? "Next service: " + f.nextService.title +
+        (f.nextService.predictedDate ? " — predicted " + f.nextService.predictedDate : "") + ". " : "") +
+      (f.monthly ? "Forecast monthly cost " + money(f.monthly.total) +
+        " (last " + f.basisMonths + " complete month(s)); projected year " +
+        money(f.projectedYearCost) + "." : "No monthly forecast yet.")));
+    root.append(el("h2", "", "Reminders"));
+    root.append(table(["Item", "State", "Due"],
+      r.reminders.map((x) => [x.title, x.state, x.dueDate || "—"])));
+    root.append(el("h2", "", "Mileage by type"));
+    root.append(table(["Type", "Trips", "Distance", "Cost"],
+      r.tripsAll.byType.map((t) => [t.type, t.count, dist(t.distanceKm), money(t.cost)])));
+    root.append(el("h2", "", "Service history (latest 30)"));
+    root.append(table(["Date", "Title", "Odometer", "Cost", "Provider"],
+      r.services.map((x) => [x.date, x.title,
+        x.odometerKm === null ? "—" : dist(x.odometerKm), money(x.cost), x.provider])));
+    root.append(el("h2", "", "Documents"));
+    root.append(table(["Title", "Type", "Expiry", "State"],
+      r.documents.map((d) => [d.title, d.type, d.expiryDate || "—", d.status.state])));
+    root.append(el("h2", "", "Recent trips (latest 30)"));
+    root.append(table(["Date", "Type", "Trip", "Distance"],
+      r.trips.map((t) => [t.date, t.type, t.title, dist(t.distanceKm)])));
+    root.append(el("p", "", "© A.R.J · GarageForge"));
+    document.body.append(root);
+    /* The section stays (hidden on screen, replaced on the next report):
+       removing it on afterprint raced print-to-PDF capture in some
+       shells and produced a blank PDF. */
+    try { window.print(); }
+    catch (e) {
+      toast("Printing is not available here. Use Export report instead, then print or save that file as PDF.", "error");
+    }
+  }
+  function reportButtons(vehicleId) {
+    const row = el("div", "row");
+    const printBtn = el("button", "btn btn-small", "Print / save PDF report"); printBtn.type = "button";
+    printBtn.addEventListener("click", () => printReport(vehicleId));
+    const exportBtn = el("button", "btn btn-small", "Export report (HTML)"); exportBtn.type = "button";
+    exportBtn.addEventListener("click", () => downloadReport(vehicleId));
+    row.append(printBtn, exportBtn);
+    return row;
+  }
+
+  /* ---------- notifications (opt-in, on-device) ---------- */
+  const notificationsSupported = () =>
+    typeof window !== "undefined" && "Notification" in window &&
+    typeof window.Notification === "function";
+  let notificationCheckRunning = false;
+  function checkNotifications() {
+    if (notificationCheckRunning || !S().notificationsEnabled) return;
+    if (!notificationsSupported() || Notification.permission !== "granted") return;
+    notificationCheckRunning = true;
+    try {
+      const plan = C.notificationPlan(state, today());
+      if (!plan.length) return;
+      const shown = [];
+      for (const item of plan.slice(0, 5)) {
+        try {
+          new Notification(item.title, { body: item.body, tag: "garageforge-" + item.key });
+          shown.push(item.key);
+        } catch (e) { /* platform refused; leave unmarked so it can retry */ }
+      }
+      if (plan.length > 5) {
+        try {
+          new Notification("GarageForge reminders", {
+            body: (plan.length - 5) + " more item(s) are due or overdue. Open Reminders to see them.",
+            tag: "garageforge-summary-" + today() });
+          for (const item of plan.slice(5)) shown.push(item.key);
+        } catch (e) { /* leave unmarked */ }
+      }
+      if (shown.length) {
+        const before = S().notifiedKeys;
+        state.settings.notifiedKeys = C.pruneNotifiedKeys(
+          [...(before || []), ...shown], today());
+        if (!save() && lastSaveFailure !== "external")
+          state.settings.notifiedKeys = before;
+      }
+    } finally { notificationCheckRunning = false; }
+  }
+  function notificationPanel() {
+    const card = el("div", "card");
+    card.style.marginBottom = "16px";
+    card.append(el("h3", "", "Notifications"));
+    const supported = notificationsSupported();
+    const permission = supported ? Notification.permission : "unsupported";
+    card.append(el("p", "muted small",
+      "GarageForge can notify you on this device when maintenance or a document enters its lead time " +
+      "(due soon) and while it is overdue. Lead times are per schedule and per document; next-service " +
+      "items use the lead below. Nothing is sent to a server. " +
+      (!supported
+        ? "This platform does not offer system notifications to GarageForge, so use the Reminders badge and list here."
+        : permission === "denied"
+          ? "Notifications are blocked for GarageForge in system/browser settings; allow them there first."
+          : permission === "granted"
+            ? "System permission is granted."
+            : "System permission has not been granted yet.")));
+    const overdueCheck = checkField("Notify when overdue", S().notifyOverdue);
+    const dueCheck = checkField("Notify when due soon (lead time reached)", S().notifyDueSoon);
+    const leadDays = numInput(S().reminderLeadDays, "1");
+    const leadDist = numInput(round1(C.kmToDist(S().reminderLeadKm, S().distanceUnit)), "any");
+    const form = el("div", "form-grid");
+    form.append(overdueCheck.wrap, dueCheck.wrap,
+      field("Next-service lead (days)", leadDays),
+      field("Next-service lead distance (" + C.distLabel(S().distanceUnit) + ")", leadDist));
+    card.append(form);
+    const row = el("div", "row");
+    row.style.marginTop = "12px";
+    const toggle = el("button", "btn btn-gold btn-small",
+      S().notificationsEnabled ? "Turn notifications off" : "Enable notifications");
+    toggle.type = "button";
+    toggle.disabled = !supported && !S().notificationsEnabled;
+    toggle.addEventListener("click", async () => {
+      const leadDaysVal = leadDays.value === "" ? 14 : numVal(leadDays);
+      const leadDistVal = leadDist.value === "" ? 0 : numVal(leadDist);
+      if (leadDaysVal === null || leadDaysVal < 0 || leadDaysVal > 3650 ||
+          !Number.isInteger(leadDaysVal)) {
+        toast("Next-service lead days must be a whole number between 0 and 3650.", "error"); return;
+      }
+      if (leadDistVal === null || leadDistVal < 0 ||
+          C.distToKm(leadDistVal, S().distanceUnit) > 1e6) {
+        toast("Next-service lead distance is not valid.", "error"); return;
+      }
+      const enabling = !S().notificationsEnabled;
+      if (enabling && supported && Notification.permission === "default") {
+        let result = "denied";
+        try { result = await Notification.requestPermission(); } catch (e) { /* denied */ }
+        if (result !== "granted") {
+          toast("Notification permission was not granted. In-app reminders still work.", "error");
+          render(); return;
+        }
+      }
+      if (enabling && supported && Notification.permission === "denied") {
+        toast("Notifications are blocked in system/browser settings. Allow them there first.", "error");
+        return;
+      }
+      const before = { ...S() };
+      state.settings.notificationsEnabled = enabling;
+      state.settings.notifyOverdue = overdueCheck.input.checked;
+      state.settings.notifyDueSoon = dueCheck.input.checked;
+      state.settings.reminderLeadDays = leadDaysVal;
+      state.settings.reminderLeadKm = C.distToKm(leadDistVal, S().distanceUnit);
+      if (save()) {
+        render();
+        toast(enabling ? "Notifications on. Due and overdue items will notify on this device."
+          : "Notifications off. In-app reminders still work.");
+        if (enabling) checkNotifications();
+      } else if (lastSaveFailure !== "external") {
+        state.settings = before; render();
+      } else render();
+    });
+    const savePrefs = el("button", "btn btn-small", "Save lead times"); savePrefs.type = "button";
+    savePrefs.addEventListener("click", () => {
+      /* Reuse the toggle handler's validation by temporarily keeping the
+         enabled flag: flip twice would save the wrong state, so validate
+         and save directly here. */
+      const leadDaysVal = leadDays.value === "" ? 14 : numVal(leadDays);
+      const leadDistVal = leadDist.value === "" ? 0 : numVal(leadDist);
+      if (leadDaysVal === null || leadDaysVal < 0 || leadDaysVal > 3650 ||
+          !Number.isInteger(leadDaysVal) || leadDistVal === null || leadDistVal < 0 ||
+          C.distToKm(leadDistVal, S().distanceUnit) > 1e6) {
+        toast("Lead time values are not valid.", "error"); return;
+      }
+      const before = { ...S() };
+      state.settings.notifyOverdue = overdueCheck.input.checked;
+      state.settings.notifyDueSoon = dueCheck.input.checked;
+      state.settings.reminderLeadDays = leadDaysVal;
+      state.settings.reminderLeadKm = C.distToKm(leadDistVal, S().distanceUnit);
+      if (save()) { render(); toast("Reminder lead times saved."); checkNotifications(); }
+      else if (lastSaveFailure !== "external") { state.settings = before; render(); }
+      else render();
+    });
+    row.append(toggle, savePrefs);
+    card.append(row);
+    return card;
+  }
+
   /* ---------- views ---------- */
   function viewDashboard(root) {
     if (!state.welcomeDismissed && hasSamples()) root.append(welcomePanel());
@@ -1150,7 +1615,7 @@
     if (v.plate) { const p = el("p"); p.append(el("span", "plate", v.plate)); heroText.append(p); }
     heroText.append(el("p", "", "Odometer " + dist(v.currentOdometerKm) + " · tracked " + dist(tracked)));
     const quick = el("div", "row");
-    for (const [label, fn] of [["+ Fill-up", () => editFuel(null)], ["+ Service", () => editService(null)], ["+ Expense", () => editExpense(null)]]) {
+    for (const [label, fn] of [["+ Fill-up", () => editFuel(null)], ["+ Service", () => editService(null)], ["+ Expense", () => editExpense(null)], ["+ Trip", () => editTrip(null)]]) {
       const b = el("button", "btn btn-small", label); b.type = "button";
       b.addEventListener("click", fn); quick.append(b);
     }
@@ -1168,6 +1633,7 @@
       statCard("Fuel cost", money(stats.fuelCost), vol(stats.totalVolumeL) + " total")
     );
     root.append(grid);
+    root.append(forecastCard(v.id));
 
     root.append(el("h2", "section-title", urgent.length ? "Needs attention" : "Reminders"));
     if (!reminders.length) {
@@ -1246,7 +1712,7 @@
           "Delete vehicle", () => {
             snapshotBefore("delete vehicle " + v.name);
             state.vehicles = state.vehicles.filter((x) => x.id !== v.id);
-            for (const key of ["fuel", "services", "schedules", "documents", "expenses"])
+            for (const key of ["fuel", "services", "schedules", "documents", "expenses", "trips"])
               state[key] = state[key].filter((x) => x.vehicleId !== v.id);
             const beforeActive = activeVehicleId;
             if (activeVehicleId === v.id) activeVehicleId = (state.vehicles[0] || {}).id || "";
@@ -1258,7 +1724,7 @@
           });
       });
       row.append(use, edit, arch, del);
-      card.append(row);
+      card.append(row, reportButtons(v.id));
       grid.append(card);
     }
     root.append(grid);
@@ -1389,6 +1855,7 @@
           grow.append(el("div", "muted small",
             [s.date, s.category, s.odometerKm !== null ? dist(s.odometerKm) : "", s.provider].filter(Boolean).join(" · ")));
           if (s.notes) grow.append(el("div", "muted small", s.notes));
+          const sBadge = attachmentBadge(s); if (sBadge) grow.append(sBadge);
           item.append(grow, el("strong", "", money(s.cost)));
           const edit = el("button", "btn btn-small", "Edit"); edit.type = "button";
           edit.addEventListener("click", () => editService(s));
@@ -1413,6 +1880,7 @@
           const grow = el("div", "grow");
           grow.append(el("h3", "", e.title));
           grow.append(el("div", "muted small", e.date + " · " + e.category));
+          const eBadge = attachmentBadge(e); if (eBadge) grow.append(eBadge);
           item.append(grow, el("strong", "", money(e.amount)));
           const edit = el("button", "btn btn-small", "Edit"); edit.type = "button";
           edit.addEventListener("click", () => editExpense(e));
@@ -1456,7 +1924,131 @@
     renderList();
   }
 
+  function viewTrips(root) {
+    if (!state.vehicles.length) {
+      root.append(emptyState("No vehicles yet", "Add a vehicle first, then log business and personal trips for a mileage report.",
+        "Create your first vehicle", () => editVehicle(null)));
+      return;
+    }
+    const bar = el("div", "toolbar");
+    const search = toolbarSearch("Search title, place, notes…", filters.tripQ,
+      (q) => { filters.tripQ = q; renderList(); });
+    const typeSel = selectInput([["all", "All types"], ...C.TRIP_TYPES.map((t) => [t, t])],
+      filters.tripType);
+    typeSel.setAttribute("aria-label", "Trip type filter");
+    typeSel.addEventListener("change", () => { filters.tripType = typeSel.value; render(); });
+    const periodSel = selectInput([["all", "All time"], ["year", "This year"],
+      ["month", "This month"], ["12m", "Last 12 months"]], filters.tripPeriod);
+    periodSel.setAttribute("aria-label", "Mileage report period");
+    periodSel.addEventListener("change", () => { filters.tripPeriod = periodSel.value; render(); });
+    const csvBtn = el("button", "btn", "Export trips CSV"); csvBtn.type = "button";
+    csvBtn.addEventListener("click", () => exportCsv("trips"));
+    bar.append(search, typeSel, periodSel, csvBtn);
+    root.append(bar);
+    const t = today();
+    const range = filters.tripPeriod === "year"
+      ? { from: t.slice(0, 4) + "-01-01", to: t.slice(0, 4) + "-12-31" }
+      : filters.tripPeriod === "month"
+        ? { from: t.slice(0, 7) + "-01",
+            to: C.addDays(C.addMonths(t.slice(0, 7) + "-01", 1), -1) }
+        : filters.tripPeriod === "12m" ? { from: C.addMonths(t, -12), to: t } : {};
+    const report = C.tripReport(state, activeVehicleId, range);
+    const grid = el("div", "grid");
+    grid.append(
+      statCard("Business distance", dist(report.businessKm),
+        report.businessShare === null ? "no trips in period"
+          : Math.round(report.businessShare * 100) + "% of logged distance"),
+      statCard("Personal distance", dist(report.personalKm), report.count + " trip(s) in period"),
+      statCard("Total logged", dist(report.distanceKm), "trip costs " + money(report.cost)),
+      statCard("Reimbursement estimate", money(report.reimbursement),
+        "business distance × " + money(S().mileageRatePerKm) + " per km")
+    );
+    root.append(grid);
+    const rateCard = el("div", "card");
+    rateCard.style.marginTop = "16px";
+    rateCard.append(el("h3", "", "Mileage rate"));
+    rateCard.append(el("p", "muted small",
+      "Set your reimbursement rate per kilometre. The estimate applies it to business distance only; " +
+      "GarageForge does not know your tax or employer rules, so check the rate you are allowed to claim."));
+    const rateRow = el("div", "row");
+    const rateInput = numInput(S().mileageRatePerKm || "", "any");
+    rateInput.setAttribute("aria-label", "Mileage rate per kilometre");
+    const rateSave = el("button", "btn btn-gold btn-small", "Save rate"); rateSave.type = "button";
+    rateSave.addEventListener("click", () => {
+      const val = rateInput.value === "" ? 0 : numVal(rateInput);
+      if (val === null || val < 0 || val > 1000) {
+        toast("Mileage rate must be between 0 and 1000 per kilometre.", "error"); return;
+      }
+      const before = S().mileageRatePerKm;
+      state.settings.mileageRatePerKm = val;
+      if (save()) { render(); toast("Mileage rate saved."); }
+      else if (lastSaveFailure !== "external") { state.settings.mileageRatePerKm = before; render(); }
+      else render();
+    });
+    rateRow.append(rateInput, el("span", "muted small", S().currency + " per km"), rateSave);
+    rateCard.append(rateRow);
+    if (report.byMonth.length) {
+      rateCard.append(el("h3", "", "Monthly mileage"));
+      const list = el("div", "list");
+      for (const m of report.byMonth.slice(-12)) {
+        const item = el("div", "list-item");
+        const grow = el("div", "grow");
+        grow.append(el("h3", "", m.month));
+        grow.append(el("div", "muted small", m.count + " trip(s) · business " +
+          dist(m.businessKm) + " · personal " + dist(m.personalKm)));
+        item.append(grow, el("strong", "", dist(m.distanceKm)));
+        list.append(item);
+      }
+      rateCard.append(list);
+    }
+    root.append(rateCard);
+    const holder = el("div"); root.append(holder);
+    function renderList() {
+      holder.textContent = "";
+      holder.append(el("h2", "section-title", "Trips"));
+      let trips = state.trips.filter((x) => x.vehicleId === activeVehicleId);
+      if (filters.tripType !== "all") trips = trips.filter((x) => x.type === filters.tripType);
+      if (range.from) trips = trips.filter((x) => x.date >= range.from && x.date <= range.to);
+      trips = trips.filter((x) => C.matchesQuery(
+        [x.title, x.type, x.from, x.to, x.notes, x.date], filters.tripQ));
+      trips.sort((a, b) => b.date.localeCompare(a.date));
+      if (!state.trips.some((x) => x.vehicleId === activeVehicleId)) {
+        holder.append(emptyState("No trips yet",
+          "Log a trip with its type (business, personal, commute or other) and distance or odometer readings. The mileage report above totals business versus personal distance.",
+          "Add first trip", () => editTrip(null)));
+        return;
+      }
+      if (!trips.length) {
+        holder.append(emptyState("No matching trips", "Try a different search, type or period."));
+        return;
+      }
+      const list = el("div", "list");
+      for (const trip of trips.slice(0, 200)) {
+        const item = el("div", "list-item");
+        const grow = el("div", "grow");
+        grow.append(el("h3", "", trip.title));
+        grow.append(el("div", "muted small", [trip.date, trip.type,
+          trip.from && trip.to ? trip.from + " → " + trip.to : trip.from || trip.to,
+          dist(trip.distanceKm), trip.cost ? money(trip.cost) : ""].filter(Boolean).join(" · ")));
+        if (trip.notes) grow.append(el("div", "muted small", trip.notes));
+        item.append(grow);
+        const edit = el("button", "btn btn-small", "Edit"); edit.type = "button";
+        edit.addEventListener("click", () => editTrip(trip));
+        const del = el("button", "btn btn-small btn-ghost", "Delete"); del.type = "button";
+        del.addEventListener("click", () => deleteItem("trips", trip.id, "trip"));
+        item.append(edit, del);
+        list.append(item);
+      }
+      holder.append(list);
+      if (trips.length > 200)
+        holder.append(el("p", "muted small", "Showing the latest 200 of " + trips.length +
+          " trips. Use search or period to narrow down."));
+    }
+    renderList();
+  }
+
   function viewReminders(root) {
+    root.append(notificationPanel());
     const bar = el("div", "toolbar");
     const filterSel = selectInput([["all", "All reminders"], ["urgent", "Overdue and due soon"], ["overdue", "Overdue only"]], filters.reminderFilter);
     filterSel.setAttribute("aria-label", "Reminder filter");
@@ -1478,7 +2070,7 @@
     if (reminders.length > 200)
       root.append(el("p", "muted small", "Showing the 200 most urgent of " +
         reminders.length + " reminders. Use the filter above to narrow down."));
-    root.append(el("p", "muted small", "Reminders are calculated from dates and the current odometer each time you open GarageForge. Update the odometer after long trips for accurate mileage warnings."));
+    root.append(el("p", "muted small", "Reminders are calculated from dates and the current odometer each time you open GarageForge, and notifications (when enabled) are checked on open and periodically while the app runs. Update the odometer after long trips for accurate mileage warnings."));
   }
 
   function viewDocuments(root) {
@@ -1514,6 +2106,7 @@
           d.expiryDate ? "expires " + d.expiryDate : "no expiry date",
           st.daysLeft !== null ? (st.daysLeft < 0 ? Math.abs(st.daysLeft) + " days ago" : "in " + st.daysLeft + " days") : ""
         ].filter(Boolean).join(" · ")));
+        const dBadge = attachmentBadge(d); if (dBadge) grow.append(dBadge);
         item.append(statusPill(st.state), grow, el("strong", "", d.cost ? money(d.cost) : ""));
         const edit = el("button", "btn btn-small", "Edit"); edit.type = "button";
         edit.addEventListener("click", () => editDocument(d));
@@ -1653,6 +2246,17 @@
       grid.append(statCard("Avg fuel price", st.avgPricePerLitre ? money(st.avgPricePerLitre / (S().volumeUnit === "L" ? 1 : C.litresToVol(1, S().volumeUnit))) + " / " + C.volLabel(S().volumeUnit) : "—", ""));
     }
     root.append(grid);
+    if (!all) {
+      root.append(forecastCard(v.id));
+      const reportCard = el("div", "card");
+      reportCard.style.marginTop = "16px";
+      reportCard.append(el("h3", "", "Vehicle report"));
+      reportCard.append(el("p", "muted small",
+        "Printable summary with forecast, reminders, mileage, service history and documents. " +
+        "Print it or save it as PDF from the print dialog, or export a self-contained HTML report."));
+      reportCard.append(reportButtons(v.id));
+      root.append(reportCard);
+    }
 
     const months = C.monthlySpend(state, all ? null : v.id, 12, today());
     const chartCard = el("div", "card");
@@ -1740,7 +2344,14 @@
       }
     } catch (e) { /* no exports folder yet */ }
   }
-  async function download(filename, content, type) {
+  function base64Blob(b64, type) {
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new Blob([bytes], { type: type || "application/octet-stream" });
+  }
+  async function download(filename, content, type, options) {
+    const base64 = !!(options && options.base64);
     if (exportInFlight) {
       toast("An export is already in progress. Finish it first.", "error");
       return false;
@@ -1764,8 +2375,9 @@
         let written = null;
         try {
           await sweepExportCache(plugins);
-          written = await plugins.Filesystem.writeFile(
-            { path: cachePath, data: content, directory: "CACHE", encoding: "utf8", recursive: true });
+          written = await plugins.Filesystem.writeFile(base64
+            ? { path: cachePath, data: content, directory: "CACHE", recursive: true }
+            : { path: cachePath, data: content, directory: "CACHE", encoding: "utf8", recursive: true });
           await plugins.Share.share({ title: filename, files: [written.uri],
             dialogTitle: "Save or share " + filename });
           return true;
@@ -1784,7 +2396,7 @@
         try {
           const handle = await window.showSaveFilePicker({ suggestedName: filename });
           const writable = await handle.createWritable();
-          await writable.write(content);
+          await writable.write(base64 ? base64Blob(content, type) : content);
           await writable.close();
           return true;
         } catch (e) {
@@ -1796,7 +2408,8 @@
              download, which is reported as unconfirmed below. */
         }
       }
-      const blob = new Blob([content], { type: type || "application/octet-stream" });
+      const blob = base64 ? base64Blob(content, type)
+        : new Blob([content], { type: type || "application/octet-stream" });
       const url = URL.createObjectURL(blob);
       const a = el("a"); a.href = url; a.download = filename;
       document.body.append(a); a.click(); a.remove();
@@ -1835,6 +2448,14 @@
           s.cost, s.provider, s.nextDate,
           s.nextOdometerKm === null ? "" : round2(C.kmToDist(s.nextOdometerKm, S().distanceUnit)),
           s.notes])), "text/csv");
+    } else if (kind === "trips") {
+      exported = await download("garageforge-trips.csv", C.toCsv(
+        ["date", "vehicle", "type", "title", "from", "to", "start_odometer",
+         "end_odometer", "distance", "cost", "notes"],
+        state.trips.map((t) => [t.date, nameOf(t.vehicleId), t.type, t.title, t.from, t.to,
+          t.startOdometerKm === null ? "" : round2(C.kmToDist(t.startOdometerKm, S().distanceUnit)),
+          t.endOdometerKm === null ? "" : round2(C.kmToDist(t.endOdometerKm, S().distanceUnit)),
+          round2(C.kmToDist(t.distanceKm, S().distanceUnit)), t.cost, t.notes])), "text/csv");
     } else {
       exported = await download("garageforge-expenses.csv", C.toCsv(
         ["date", "vehicle", "title", "category", "amount", "odometer", "notes"],
@@ -1909,7 +2530,9 @@
     });
   }
   const countsLine = (c) => c.vehicles + " vehicle(s), " + c.fuel + " fill-up(s), " + c.services +
-    " service(s), " + c.schedules + " schedule(s), " + c.documents + " document(s), " + c.expenses + " expense(s)";
+    " service(s), " + c.schedules + " schedule(s), " + c.documents + " document(s), " +
+    c.expenses + " expense(s), " + (c.trips || 0) + " trip(s), " +
+    (c.attachments || 0) + " attachment(s)";
 
   function importJson() {
     pickFile(".json,application/json", (textIn) => {
@@ -1943,8 +2566,14 @@
           "Keep the backup file if you need them.");
       if (check.ignoredPhotoFields)
         lines.push(check.ignoredPhotoFields + " photo/attachment field(s) on records " +
-          "in the file will NOT be imported: GarageForge does not store photos. " +
+          "that GarageForge has no storage for will NOT be imported. " +
           "Keep the backup file if you need them.");
+      if (check.droppedAttachments)
+        lines.push(check.droppedAttachments + " attachment(s) in the file will NOT be " +
+          "imported because they are invalid or past the attachment limits (up to " +
+          C.ATTACHMENT_LIMITS.perRecord + " per record, " +
+          Math.round(C.ATTACHMENT_LIMITS.perFileBytes / 1024) +
+          " KB each, bounded total). The records themselves still import.");
       if (check.sizeWarning) lines.push(check.sizeWarning);
       if (!incoming.vehicles.length) lines.push("Warning: this backup contains no vehicles. Restoring it empties GarageForge.");
       importPreview("Restore this backup?", lines, [], "Replace my data", async () => {
@@ -2004,14 +2633,18 @@
   const CSV_REQUIRED = {
     fuel: ["date", "odometer", "volume"],
     services: ["date", "title"],
-    expenses: ["date", "title", "amount"]
+    expenses: ["date", "title", "amount"],
+    trips: ["date", "distance"]
   };
   function importCsv(kind) {
     if (needVehicle()) return;
     pickFile(".csv,text/csv", (textIn) => {
       const { headers, records, lines, errors: parseErrors } = C.parseCsv(textIn);
       if (!records.length) { toast("No data rows found in that CSV file. Nothing was changed.", "error"); return; }
-      const missing = CSV_REQUIRED[kind].filter((h) => !headers.includes(h));
+      let missing = CSV_REQUIRED[kind].filter((h) => !headers.includes(h));
+      if (kind === "trips" && missing.includes("distance") &&
+          headers.includes("start_odometer") && headers.includes("end_odometer"))
+        missing = missing.filter((h) => h !== "distance");
       if (missing.length) {
         importPreview("This CSV cannot be imported",
           ["Missing required column(s): " + missing.join(", ") + ".",
@@ -2055,7 +2688,7 @@
           snapshotBefore("import " + kind + " CSV");
           const beforeActive = activeVehicleId;
           state[kind].push(...items);
-          for (const item of items) if (item.odometerKm) bumpOdometer(item.vehicleId, item.odometerKm);
+          for (const item of items) bumpOdometer(item.vehicleId, item.odometerKm ?? item.endOdometerKm ?? null);
           if (save()) {
             render();
             toast("Imported " + items.length + " row(s)" +
@@ -2097,7 +2730,7 @@
     apply.addEventListener("click", () => {
       const applySettings = () => {
         const before = state.settings;
-        state.settings = { currency: currency.value, distanceUnit: distanceUnit.value,
+        state.settings = { ...S(), currency: currency.value, distanceUnit: distanceUnit.value,
           volumeUnit: volumeUnit.value, consumptionMode: consumptionMode.value, theme: theme.value };
         if (save()) { render(); toast("Settings saved."); }
         else if (lastSaveFailure !== "external") { state.settings = before; render(); }
@@ -2117,7 +2750,9 @@
     const data = el("div", "card");
     data.append(el("h3", "", "Your data"));
     data.append(el("p", "muted small", state.vehicles.length + " vehicle(s) · " + state.fuel.length + " fill-ups · " +
-      state.services.length + " services · " + state.documents.length + " documents. Stored only on this device" +
+      state.services.length + " services · " + state.documents.length + " documents · " +
+      state.trips.length + " trips · " + C.attachmentTotals(state).count +
+      " attachment(s) (" + fmtBytes(C.attachmentTotals(state).bytes) + "). Stored only on this device" +
       (storageOk ? "." : " — warning: local storage is unavailable in this session, export a backup now.")));
     const dataRow = el("div", "row");
     for (const [label, fn] of [
@@ -2126,9 +2761,11 @@
       ["Export fuel CSV", () => exportCsv("fuel")],
       ["Export services CSV", () => exportCsv("services")],
       ["Export expenses CSV", () => exportCsv("expenses")],
+      ["Export trips CSV", () => exportCsv("trips")],
       ["Import fuel CSV", () => importCsv("fuel")],
       ["Import services CSV", () => importCsv("services")],
-      ["Import expenses CSV", () => importCsv("expenses")]
+      ["Import expenses CSV", () => importCsv("expenses")],
+      ["Import trips CSV", () => importCsv("trips")]
     ]) {
       const b = el("button", "btn btn-small", label); b.type = "button";
       b.addEventListener("click", fn); dataRow.append(b);
@@ -2165,13 +2802,12 @@
 
     const pro = el("div", "card");
     pro.append(el("h3", "", "GarageForge Pro"));
-    const isPro = C.hasEntitlement(state, "stats.advanced");
+    const isPro = C.hasEntitlement(state, "sync.cloud");
     pro.append(el("p", "", isPro ? "Pro is active on this device. Thank you for supporting A.R.J."
-      : "The free version is complete within generous safety limits (up to 200 vehicles and 100,000 fuel, service, or expense records): fuel and service history, reminders, documents, statistics and backup — no ads, no account."));
+      : "The free version is complete within generous safety limits (up to 200 vehicles and 100,000 fuel, service, expense or trip records): fuel and service history, due/overdue notifications, receipt and document attachments, trip log with mileage report, forecast, printable vehicle report, statistics and backup — no ads, no account."));
     const proList = el("ul");
-    for (const item of ["Advanced reports and printable service history (planned)",
-      "Receipt and document attachments (planned)",
-      "Optional encrypted sync between Android and Windows (planned)",
+    for (const item of ["Optional encrypted sync between Android and Windows (planned)",
+      "Multi-driver sharing (planned)",
       "Priority support from A.R.J (planned)"])
       proList.append(el("li", "", item));
     pro.append(proList);
@@ -2197,7 +2833,7 @@
 
     const about = el("div", "card");
     about.append(el("h3", "", "About"));
-    about.append(el("p", "", "GarageForge 1.0.7 — a FORGE application for Android and Windows."));
+    about.append(el("p", "", "GarageForge 1.0.8 — a FORGE application for Android and Windows."));
     about.append(el("p", "muted small", "Proprietary A.R.J License. Works offline. No account, no tracking."));
     /* Menu-only A.R.J links on phone: the bottom nav carries no icons row;
        this Settings panel is their phone home. On desktop the always-open
@@ -2223,6 +2859,7 @@
     service: ["+ Service", () => editService(null)],
     reminders: ["+ Schedule", () => editSchedule(null)],
     documents: ["+ Document", () => editDocument(null)],
+    trips: ["+ Trip", () => editTrip(null)],
     stats: null, guide: null, settings: null
   };
   let lastTitle = "", lastAddLabel = null, lastBackHidden = true;
@@ -2297,7 +2934,7 @@
     }
     root.append(panel);
     ({ dashboard: viewDashboard, vehicles: viewVehicles, fuel: viewFuel, service: viewService,
-       reminders: viewReminders, documents: viewDocuments, stats: viewStats,
+       trips: viewTrips, reminders: viewReminders, documents: viewDocuments, stats: viewStats,
        guide: viewGuide, settings: viewSettings })[view](panel);
   }
   $("#backBtn").addEventListener("click", () => { try { history.back(); } catch (e) { goBack(); } });
@@ -2319,10 +2956,17 @@
     navigator.serviceWorker.register("sw.js").catch(() => {});
   }
   render();
+  checkNotifications();
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && !modalState && !confirmState) {
+      render(); checkNotifications();
+    }
+  });
+  setInterval(() => { if (!document.hidden) checkNotifications(); }, 15 * 60 * 1000);
   /* Remove export cache copies stranded by an app kill after sharing. */
   if (isNativeShell()) sweepExportCache(window.Capacitor && window.Capacitor.Plugins);
 
-/* ---- Back law (2026-12-22) by A.R.J ----
+/* ---- Back law (2026-12-22) — A.R.J ----
    Internal Back is immediate unless unsaved data or a running operation
    would be lost. Back on the root screen (Android) and closing the desktop
    window ask Stay/Exit first. The Android shell calls __arjBack(); the

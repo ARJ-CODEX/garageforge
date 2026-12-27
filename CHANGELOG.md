@@ -4,6 +4,22 @@ Official downloads: https://github.com/ARJ-CODEX/garageforge/releases
 
 All notable changes to GarageForge. Author: A.R.J.
 
+## [1.0.8] - 2026-12-27
+
+- Free feature upgrade: opt-in on-device notifications for due-soon and
+  overdue maintenance, documents and next-service items, using each
+  schedule/document lead time and a configurable next-service lead;
+  receipt/document attachments on fill-ups, services, expenses and
+  documents (up to 3 per record, 400 KB each, bounded total, included in
+  JSON backups); trip log with business/personal/commute/other types,
+  monthly mileage report and reimbursement estimate, with CSV
+  export/import; forecast of the next predicted service and monthly/year
+  cost with stated basis; printable vehicle report (print/save as PDF, or
+  export a self-contained HTML report). No Pro checkout is configured in
+  this release, and no payment is taken in the app; to support A.R.J, use
+  the coffee (donate) icon in the app or the official donate page:
+  https://arj-donate.pages.dev. The free version is complete.
+
 ## [1.0.7] - 2026-12-27
 
 - Removed the "By A.R.J" text from the app interface; the A.R.J link icons and © A.R.J remain. No Pro checkout is configured in this release, and no payment is taken in the app; to support A.R.J, use the coffee (donate) icon in the app or the official donate page: https://arj-donate.pages.dev. The free version is complete.

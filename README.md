@@ -1,7 +1,7 @@
 # GarageForge
 
 Vehicle, fuel, service, reminder and document tracker for Android and
-Windows, by A.R.J. Part of the FORGE family. Works fully offline: no
+Windows. Part of the FORGE family. Works fully offline: no
 account, no ads, no tracking. Your data stays on your device.
 
 Repository: https://github.com/ARJ-CODEX/garageforge
@@ -12,11 +12,11 @@ Owner: A.R.J (github.com/ARJ-CODEX)
 <!-- download-status:start -->
 ## Download
 
-**Current version:** 1.0.7 (2026-12-27)
+**Current version:** 1.0.8 (2026-12-27)
 
-**Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/garageforge/releases) (tag `v1.0.7`)
+**Official downloads:** [GitHub Releases](https://github.com/ARJ-CODEX/garageforge/releases) (tag `v1.0.8`)
 
-Version 1.0.7 is a native Android release. Download `GarageForge-1.0.7-android.apk` from the official GitHub Releases page above; it is signed with the A.R.J Android release key. There is no Web/PWA release. The Windows installer and portable executable are built from the included Electron project (`desktop/`, workflow `.github/workflows/windows.yml`); the 1.0.7 official download named above is the Android APK.
+Version 1.0.8 is a native Android release. Download `GarageForge-1.0.8-android.apk` from the official GitHub Releases page above; it is signed with the A.R.J Android release key. There is no Web/PWA release. The Windows installer and portable executable are built from the included Electron project (`desktop/`, workflow `.github/workflows/windows.yml`); the 1.0.8 official download named above is the Android APK.
 
 ### Verify before installing
 
@@ -45,11 +45,29 @@ Back inside GarageForge works immediately: it closes the open panel, sheet, or v
   road tax) with expiry warnings.
 - **Expenses** for parking, tolls, washing, fines and more.
 - **Reminders** screen: overdue first, then due soon, with a menu badge.
+  Opt-in on-device **notifications** fire when maintenance or a document
+  enters its lead time (per-schedule/document lead days and lead distance;
+  configurable lead for next-service items) and while overdue (at most once
+  a day per item), where the platform grants notification permission;
+  otherwise the badge and list remain the warning. Nothing is sent to a
+  server.
+- **Receipt and document attachments** on fill-ups, services, expenses and
+  documents: up to 3 files per record, 400 KB each (JPEG/PNG/WebP/PDF),
+  bounded total storage, view/save/share, included in JSON backups.
+- **Trip log** with business/personal/commute/other types, odometer or
+  distance entry, monthly mileage report, business share and a
+  reimbursement estimate at your own rate per kilometre; CSV export/import.
+- **Forecast**: next predicted service (distance-due dates projected from
+  your driving rate, with confidence and basis), estimated next-service
+  cost, forecast monthly cost from complete months and projected year cost.
+- **Printable vehicle report**: print or save as PDF from Statistics or
+  Vehicles, or export a self-contained HTML report.
 - **Statistics**: total cost, cost per distance, average/best/worst
   consumption, 12-month spending chart, consumption trend, category totals.
 - **Search and filters** on fuel, service and document lists.
-- **Backup and portability**: full JSON backup/restore plus CSV export and
-  import for fuel, services and expenses (CSV import accepts the same
+- **Backup and portability**: full JSON backup/restore (including trips
+  and attachments) plus CSV export and import for fuel, services, expenses
+  and trips (CSV import accepts the same
   100,000-row ceiling the export can produce, and JSON backups up to
   64 MB). Imports preview valid rows and every skipped line before
   applying; duplicates are skipped; restore only accepts a real
