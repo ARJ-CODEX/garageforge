@@ -1,0 +1,50 @@
+name: Android APK
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Install mobile dependencies
+        working-directory: mobile
+        run: npm ci
+      - name: Stage web assets
+        run: node mobile/scripts/stage-web.mjs
+      - name: Run tests
+        run: node --test tests/*.test.mjs
+      - name: Create Android project
+        working-directory: mobile
+        run: npx cap add android && npx cap sync android
+      - name: Stamp version into generated Gradle project
+        run: |
+          VERSION="$(node -p "require('./mobile/package.json').version")"
+          CODE="$(node -p "const v=require('./mobile/package.json').version.split('.').map(Number); v[0]*10000+v[1]*100+v[2]")"
+          sed -i "s/versionName \"1.0\"/versionName \"$VERSION\"/" mobile/android/app/build.gradle
+          sed -i "s/versionCode 1/versionCode $CODE/" mobile/android/app/build.gradle
+          grep -E "version(Code|Name)" mobile/android/app/build.gradle
+      - name: Build debug APK
+        working-directory: mobile/android
+        run: chmod +x gradlew && ./gradlew assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GarageForge-android-apk
+          path: mobile/android/app/build/outputs/apk/debug/app-debug.apk
